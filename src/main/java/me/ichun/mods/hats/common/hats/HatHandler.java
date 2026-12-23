@@ -1,43 +1,38 @@
 package me.ichun.mods.hats.common.hats;
 
-import me.ichun.mods.hats.client.gui.WorkspaceHats;
 import me.ichun.mods.hats.common.Hats;
-import me.ichun.mods.hats.common.hats.advancement.Advancements;
+import me.ichun.mods.hats.common.advancement.Advancements;
+import me.ichun.mods.hats.common.head.MobHeads;
 import me.ichun.mods.hats.common.item.ItemHatLauncher;
-import me.ichun.mods.hats.common.packet.PacketEntityHatDetails;
-import me.ichun.mods.hats.common.packet.PacketNewHatPart;
-import me.ichun.mods.hats.common.packet.PacketUpdateHats;
+import me.ichun.mods.hats.common.network.Payloads;
 import me.ichun.mods.hats.common.world.HatsSavedData;
-import me.ichun.mods.ichunutil.api.common.head.HeadInfo;
-import me.ichun.mods.ichunutil.common.entity.util.EntityHelper;
-import me.ichun.mods.ichunutil.common.head.HeadHandler;
-import me.ichun.mods.ichunutil.common.item.DualHandedItem;
-import net.minecraft.client.Minecraft;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.entity.player.ServerPlayerEntity;
-import net.minecraft.item.ItemStack;
-import net.minecraft.nbt.CompoundNBT;
-import net.minecraft.util.ResourceLocation;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.api.distmarker.OnlyIn;
-import net.minecraftforge.fml.network.PacketDistributor;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.CustomData;
+import org.jspecify.annotations.Nullable;
 
-import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
 import java.util.*;
 import java.util.stream.Collectors;
 
 public class HatHandler //Handles most of the server-related things.
 {
     public static final EnumMap<EnumRarity, ArrayList<HatPool>> HAT_POOLS = new EnumMap<>(EnumRarity.class);
-    public static final Random RAND = new Random();
+    public static HatsSavedData.PlayerHatData clientInventory; //client only, the hats of the player
+    public static boolean clientServerHasMod; //client only, does the server we're on have Hats?
+    public static boolean clientHasAllVariants; //client only, server decides
 
     private static HatsSavedData saveData;
 
     public static synchronized void allocateHatPools() //Server and client shares the same pools
     {
         HAT_POOLS.clear();
+        HatResourceHandler.HATS.values().forEach(HatInfo::resetRarity);
 
         HashMap<String, HatPool> poolsByName = new HashMap<>();
 
@@ -74,9 +69,9 @@ public class HatHandler //Handles most of the server-related things.
                 continue;
             }
 
-            RAND.setSeed(Math.abs((Hats.configServer.randSeed + entry.getKey()).hashCode()) * 154041013L); //Chat contributed random
+            Random rand = new Random(Math.abs((Hats.configServer.randSeed + entry.getKey()).hashCode()) * 154041013L); //Chat contributed random
 
-            EnumRarity rarity = getRarityForChance(RAND.nextDouble());
+            EnumRarity rarity = getRarityForChance(rand.nextDouble());
             ArrayList<HatPool> hats = HAT_POOLS.computeIfAbsent(rarity, k -> new ArrayList<>());
             for(HatInfo hatInfo : pool.hatsInPool)
             {
@@ -109,14 +104,13 @@ public class HatHandler //Handles most of the server-related things.
 
     public static double getHatChance(LivingEntity ent)
     {
-        if(Hats.configServer.entityOverrideChanceParsed.containsKey(ent.getType().getRegistryName()))
+        if(Hats.configServer.entityOverrideChanceParsed.containsKey(BuiltInRegistries.ENTITY_TYPE.getKey(ent.getType())))
         {
-            return Hats.configServer.entityOverrideChanceParsed.get(ent.getType().getRegistryName()) / 100F;
+            return Hats.configServer.entityOverrideChanceParsed.get(BuiltInRegistries.ENTITY_TYPE.getKey(ent.getType())) / 100F;
         }
 
         double chance = Hats.configServer.hatChance;
-        HeadInfo<?> info = HeadHandler.getHelper(ent.getClass());
-        if(info != null && info.isBoss)
+        if(MobHeads.get(ent.getType()).boss())
         {
             chance += Hats.configServer.bossHatChanceBonus;
         }
@@ -125,32 +119,29 @@ public class HatHandler //Handles most of the server-related things.
 
     public static boolean canWearHat(LivingEntity ent)
     {
-        HeadInfo info = HeadHandler.getHelper(ent.getClass());
-        if(info != null && !info.noTopInfo)
-        {
-            for(String disabledName : Hats.configServer.disabledMobs)
-            {
-                if(new ResourceLocation(disabledName).equals(ent.getType().getRegistryName()))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-        return false;
+        return !MobHeads.get(ent.getType()).disabled() && !Hats.configServer.disabledMobs.contains(BuiltInRegistries.ENTITY_TYPE.getKey(ent.getType()).toString());
     }
 
-    public static HatsSavedData.HatPart getHatPart(LivingEntity ent)
+    /**
+     * What the entity is wearing. Treat this as read only, use {@link #setHatPart} to change (and sync) it.
+     */
+    public static HatsSavedData.HatPart getHatPart(Entity ent)
     {
-        return ent.getCapability(HatsSavedData.HatPart.CAPABILITY_INSTANCE).orElse(new HatsSavedData.HatPart());
+        HatsSavedData.HatPart part = ent.getAttached(Hats.HAT_ATTACHMENT);
+        return part != null ? part : new HatsSavedData.HatPart();
+    }
+
+    public static void setHatPart(Entity ent, HatsSavedData.HatPart part)
+    {
+        ent.setAttached(Hats.HAT_ATTACHMENT, part.createCopy());
     }
 
     public static void checkValidity(LivingEntity ent)
     {
         HatsSavedData.HatPart part = getHatPart(ent);
-        if(!HatResourceHandler.HATS.containsKey(part.name)) // we don't have the hat on the server somehow.
+        if(!part.name.isEmpty() && !HatResourceHandler.HATS.containsKey(part.name)) // we don't have the hat on the server somehow.
         {
-            part.read((new HatsSavedData.HatPart()).write(new CompoundNBT()));
+            setHatPart(ent, new HatsSavedData.HatPart());
         }
     }
 
@@ -161,80 +152,58 @@ public class HatHandler //Handles most of the server-related things.
 
     public static void assignHat(LivingEntity ent)
     {
-        HatsSavedData.HatPart hatPart = getHatPart(ent);
+        Random rand = new Random(Math.abs((Hats.configServer.randSeed + ent.getUUID()).hashCode()) * 425480085L); //Chat contributed random
 
-        RAND.setSeed(Math.abs((Hats.configServer.randSeed + ent.getUniqueID()).hashCode()) * 425480085L); //Chat contributed random
-
-        double chance = RAND.nextDouble();
-        HeadInfo info = HeadHandler.getHelper(ent.getClass());
-        if(info != null && info.isBoss)
+        MobHeads.Entry heads = MobHeads.get(ent.getType());
+        double chance = rand.nextDouble();
+        if(heads.boss())
         {
             chance += Hats.configServer.bossRarityBonus;
         }
-        EnumRarity rarity = getRarityForChance(chance);
 
-        ArrayList<HatPool> hatPools = HAT_POOLS.get(rarity);
-        HatPool pool = hatPools.get(RAND.nextInt(hatPools.size()));
+        ArrayList<HatPool> hatPools = getPoolsFor(getRarityForChance(chance));
+        if(hatPools.isEmpty()) //no hats at all
+        {
+            assignNoHat(ent);
+            return;
+        }
 
-        HatInfo hatInfo = pool.getRandomHat();
-        hatPart.name = hatInfo.name;
-        hatPart.count = info != null && info.setup(ent) ? info.getHeadCount(ent) : 1;
+        HatInfo hatInfo = hatPools.get(rand.nextInt(hatPools.size())).getRandomHat();
+
+        HatsSavedData.HatPart hatPart = new HatsSavedData.HatPart(hatInfo.name);
+        hatPart.count = heads.spots().size();
         hatPart.isShowing = true;
 
         hatInfo.assignAccessoriesToPart(hatPart, ent);
+
+        setHatPart(ent, hatPart);
     }
 
-    @OnlyIn(Dist.CLIENT)
-    public static void assignHatClient(LivingEntity ent)
+    //if there are no hats of that rarity, go for the next best thing.
+    private static ArrayList<HatPool> getPoolsFor(EnumRarity rarity)
     {
-        RAND.setSeed(Math.abs((Minecraft.getInstance().getSession().getUsername() + ent.getUniqueID()).hashCode()) * 425480085L); //Chat contributed random
-        if(RAND.nextDouble() < Hats.configClient.hatChance)
+        EnumRarity[] rarities = EnumRarity.values();
+        for(int i = 0; i < rarities.length; i++)
         {
-            HatsSavedData.HatPart hatPart = getHatPart(ent);
-
-            ArrayList<HatInfo> infos = new ArrayList<>(HatResourceHandler.HATS.values());
-            if(!infos.isEmpty())
+            ArrayList<HatPool> pools = HAT_POOLS.get(rarities[Math.floorMod(rarity.ordinal() - i, rarities.length)]);
+            if(pools != null && !pools.isEmpty())
             {
-                HatInfo hatInfo = infos.get(RAND.nextInt(infos.size()));
-                hatPart.name = hatInfo.name;
-                hatPart.count = 1;
-                hatPart.isShowing = true;
-
-                hatInfo.assignAccessoriesToPartClient(hatPart, ent);
-
-                if(ent == Minecraft.getInstance().player && Minecraft.getInstance().currentScreen instanceof WorkspaceHats)
-                {
-                    ((WorkspaceHats)Minecraft.getInstance().currentScreen).refreshHats();
-                }
-            }
-            else
-            {
-                assignNoHat(ent);
+                return pools;
             }
         }
-        else
-        {
-            assignNoHat(ent);
-        }
-    }
-
-    public static void assignSpecificHat(LivingEntity ent, HatsSavedData.HatPart part)
-    {
-        HatsSavedData.HatPart hatPart = getHatPart(ent);
-        if(part != null)
-        {
-            hatPart.copy(part);
-        }
-        else
-        {
-            hatPart.name = "";
-            hatPart.count = 0;
-        }
+        return new ArrayList<>();
     }
 
     public static void assignNoHat(LivingEntity ent)
     {
-        assignSpecificHat(ent, null);
+        HatsSavedData.HatPart none = new HatsSavedData.HatPart();
+        none.count = 0;
+        setHatPart(ent, none);
+    }
+
+    public static HatsSavedData.PlayerHatData getPlayerData(Player player) //server only
+    {
+        return saveData.playerHats.computeIfAbsent(player.getUUID(), HatsSavedData.PlayerHatData::new);
     }
 
     public static void setSaveData(HatsSavedData data)
@@ -242,7 +211,7 @@ public class HatHandler //Handles most of the server-related things.
         saveData = data;
     }
 
-    private static void addNamesOfLackingParts(ArrayList<String> names, @Nullable HatsSavedData.HatPart source, @Nonnull HatsSavedData.HatPart target)
+    private static void addNamesOfLackingParts(ArrayList<String> names, HatsSavedData.@Nullable HatPart source, HatsSavedData.HatPart target)
     {
         //ONLY USE THIS FOR WHEN WE ADD A NEW HAT!! WE MARK AS NEW!
         //We do it for this level's children first
@@ -280,26 +249,26 @@ public class HatHandler //Handles most of the server-related things.
 
     public static void markSaveDirty()
     {
-        saveData.markDirty();
+        saveData.setDirty();
     }
 
-    public static void addHat(ServerPlayerEntity player, HatsSavedData.HatPart hatToAdd)
+    public static void addHat(ServerPlayer player, HatsSavedData.HatPart hatToAdd)
     {
         HatInfo info = HatResourceHandler.HATS.get(hatToAdd.name);
         if(info != null) //it's a valid hat
         {
             //hide all the children but show itself
             HatsSavedData.HatPart mobHat = hatToAdd.createCopy();
+            hatToAdd = hatToAdd.createCopy(); //it's still on someone's head
 
             hatToAdd.hideAll();
             hatToAdd.isShowing = true;
-
 
             boolean foundBase = false; //if stays false, this is a new hat.
 
             //We're looking if this hat has been unlocked before.
             HatsSavedData.HatPart inventoryHat = null;
-            HatsSavedData.PlayerHatData playerHatData = saveData.playerHats.computeIfAbsent(player.getGameProfile().getId(), k -> new HatsSavedData.PlayerHatData(player.getGameProfile().getId()));
+            HatsSavedData.PlayerHatData playerHatData = getPlayerData(player);
             for(HatsSavedData.HatPart hatPart : playerHatData.hatParts)
             {
                 if(hatToAdd.name.equals(hatPart.name))
@@ -339,7 +308,7 @@ public class HatHandler //Handles most of the server-related things.
 
                         if(accessoryInfo.accessoryParent != null)
                         {
-                            Advancements.CriteriaTriggers.ACCESSORY_IN_ACCESSORY.trigger(player);
+                            Advancements.ACCESSORY_IN_ACCESSORY.trigger(player);
                         }
                     }
                 }
@@ -353,22 +322,22 @@ public class HatHandler //Handles most of the server-related things.
 
                 if(inventoryHat.hatParts.size() >= 3)
                 {
-                    Advancements.CriteriaTriggers.HAT_WITH_THREE_OR_MORE_ACCESSORIES.trigger(player);
+                    Advancements.HAT_WITH_THREE_OR_MORE_ACCESSORIES.trigger(player);
                 }
 
                 if(Hats.configServer.sendNewHatToastPrompt)
                 {
-                    Hats.channel.sendTo(new PacketNewHatPart(!foundBase, mobHat, names), player);
+                    Payloads.send(player, new Payloads.NewHatPart(!foundBase, mobHat, names));
                 }
             }
 
-            Hats.channel.sendTo(new PacketUpdateHats(inventoryHat.write(new CompoundNBT()), false), player);
+            Payloads.sendHatUpdate(player, inventoryHat);
 
             markSaveDirty();
         }
     }
 
-    public static ArrayList<HatsSavedData.HatPart> getHatSource(PlayerEntity player)
+    public static ArrayList<HatsSavedData.HatPart> getHatSource(Player player)
     {
         ArrayList<HatsSavedData.HatPart> source = new ArrayList<>();
         if(HatHandler.useInventory(player))
@@ -394,23 +363,23 @@ public class HatHandler //Handles most of the server-related things.
         return source;
     }
 
-    public static ArrayList<HatsSavedData.HatPart> getPlayerInventory(PlayerEntity player)
+    public static ArrayList<HatsSavedData.HatPart> getPlayerInventory(Player player)
     {
-        if(player.world.isRemote)
+        if(player.level().isClientSide())
         {
-            if(Hats.eventHandlerClient.hatsInventory == null)
+            if(clientInventory == null)
             {
-                Hats.eventHandlerClient.hatsInventory = new HatsSavedData.PlayerHatData(player.getGameProfile().getId());
+                clientInventory = new HatsSavedData.PlayerHatData(player.getUUID());
             }
-            return Hats.eventHandlerClient.hatsInventory.hatParts;
+            return clientInventory.hatParts;
         }
         else
         {
-            return saveData.playerHats.computeIfAbsent(player.getGameProfile().getId(), k -> new HatsSavedData.PlayerHatData(player.getGameProfile().getId())).hatParts;
+            return getPlayerData(player).hatParts;
         }
     }
 
-    public static ArrayList<HatsSavedData.HatPart> getPlayerInventoryCopy(PlayerEntity player)
+    public static ArrayList<HatsSavedData.HatPart> getPlayerInventoryCopy(Player player)
     {
         ArrayList<HatsSavedData.HatPart> copy = new ArrayList<>();
 
@@ -424,7 +393,7 @@ public class HatHandler //Handles most of the server-related things.
         return copy;
     }
 
-    public static void setPlayerHatCustomisation(ServerPlayerEntity player, ArrayList<HatsSavedData.HatPart> customisedHats, @Nullable HatsSavedData.HatPart hatChange)
+    public static void setPlayerHatCustomisation(ServerPlayer player, ArrayList<HatsSavedData.HatPart> customisedHats, HatsSavedData.@Nullable HatPart hatChange)
     {
         if(hatChange != null)
         {
@@ -433,7 +402,7 @@ public class HatHandler //Handles most of the server-related things.
 
         if(!customisedHats.isEmpty())
         {
-            HatsSavedData.PlayerHatData playerHatData = saveData.playerHats.computeIfAbsent(player.getGameProfile().getId(), k -> new HatsSavedData.PlayerHatData(player.getGameProfile().getId()));
+            HatsSavedData.PlayerHatData playerHatData = getPlayerData(player);
             for(HatsSavedData.HatPart hatPart : playerHatData.hatParts)
             {
                 for(int i = customisedHats.size() - 1; i >= 0; i--)
@@ -447,6 +416,10 @@ public class HatHandler //Handles most of the server-related things.
             }
             for(HatsSavedData.HatPart customisedHat : customisedHats) //these are hats we don't own.
             {
+                if(!HatResourceHandler.HATS.containsKey(customisedHat.name))
+                {
+                    continue;
+                }
                 customisedHat.setCountOfAllTo(0);
                 playerHatData.hatParts.add(customisedHat);
             }
@@ -454,99 +427,58 @@ public class HatHandler //Handles most of the server-related things.
         }
     }
 
-    public static void setPlayerHat(ServerPlayerEntity player, HatsSavedData.HatPart part)
+    public static void setPlayerHat(ServerPlayer player, HatsSavedData.HatPart part)
     {
-        HatHandler.assignSpecificHat(player, part);
-        HashMap<Integer, HatsSavedData.HatPart> deets = new HashMap<>();
-        deets.put(player.getEntityId(), part);
-        Hats.channel.sendTo(new PacketEntityHatDetails(deets), PacketDistributor.TRACKING_ENTITY.with(() -> player));
+        setHatPart(player, part);
 
-        //Bleh shoddy code
         if(part.isAHat())
         {
-            Advancements.CriteriaTriggers.WEAR_HAT.trigger(player);
+            Advancements.WEAR_HAT.trigger(player);
 
-            boolean accessorised = false;
-            boolean colourised = false;
+            boolean colourised = isColourised(part);
 
             for(HatsSavedData.HatPart hatPart : part.hatParts)
             {
                 if(hatPart.isShowing)
                 {
-                    if(!accessorised)
-                    {
-                        accessorised = true;
-                        Advancements.CriteriaTriggers.WEAR_HAT_WITH_ACCESSORY.trigger(player);
-                    }
-                    if(!colourised)
-                    {
-                        for(float v : hatPart.hsbiser)
-                        {
-                            if(v != 0F)
-                            {
-                                colourised = true;
-                                break;
-                            }
-                        }
-                    }
-                    if(!colourised)
-                    {
-                        for(float v : hatPart.colouriser)
-                        {
-                            if(v != 0F)
-                            {
-                                colourised = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if(!colourised)
-            {
-                for(float v : part.hsbiser)
-                {
-                    if(v != 0F)
-                    {
-                        colourised = true;
-                        break;
-                    }
-                }
-            }
-            if(!colourised)
-            {
-                for(float v : part.colouriser)
-                {
-                    if(v != 0F)
-                    {
-                        colourised = true;
-                        break;
-                    }
+                    Advancements.WEAR_HAT_WITH_ACCESSORY.trigger(player);
+                    colourised |= isColourised(hatPart);
                 }
             }
 
             if(colourised)
             {
-                Advancements.CriteriaTriggers.COLOURISE_HAT.trigger(player);
+                Advancements.COLOURISE_HAT.trigger(player);
             }
         }
     }
 
-    public static @Nonnull CompoundNBT getPlayerHatsNBT(PlayerEntity player)
+    private static boolean isColourised(HatsSavedData.HatPart part)
     {
-        if(saveData == null)
+        for(float v : part.hsbiser)
         {
-            Hats.LOGGER.error("We're trying to get the save data for a player without having loaded the save! Player: {}", player.getName());
-            Thread.dumpStack();
-            return new CompoundNBT();
+            if(v != 0F)
+            {
+                return true;
+            }
         }
+        for(float v : part.colouriser)
+        {
+            if(v != 0F)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
-        HatsSavedData.PlayerHatData playerHatData = saveData.playerHats.get(player.getGameProfile().getId());
+    public static HatsSavedData.PlayerHatData getOrCreatePlayerData(ServerPlayer player) //contributors start with their hat
+    {
+        HatsSavedData.PlayerHatData playerHatData = saveData.playerHats.get(player.getUUID());
 
         if(playerHatData == null)
         {
-            playerHatData = new HatsSavedData.PlayerHatData(player.getGameProfile().getId());
+            playerHatData = new HatsSavedData.PlayerHatData(player.getUUID());
 
             ArrayList<HatPool> hatPools = HAT_POOLS.get(EnumRarity.LEGENDARY);
             for(HatPool hatPool : hatPools)
@@ -555,7 +487,7 @@ public class HatHandler //Handles most of the server-related things.
                 {
                     for(HatInfo hatInfo : hatPool.hatsInPool)
                     {
-                        if(hatInfo.contributorUUID != null && hatInfo.contributorUUID.equals(player.getGameProfile().getId())) //AMAGA WE FOUND A CONTRIBUTOR
+                        if(hatInfo.contributorUUID != null && hatInfo.contributorUUID.equals(player.getUUID())) //AMAGA WE FOUND A CONTRIBUTOR
                         {
                             HatsSavedData.HatPart part = new HatsSavedData.HatPart(hatInfo.name);
                             part.isShowing = true;
@@ -565,31 +497,35 @@ public class HatHandler //Handles most of the server-related things.
                 }
             }
 
-            saveData.playerHats.put(player.getGameProfile().getId(), playerHatData);
+            saveData.playerHats.put(player.getUUID(), playerHatData);
+            markSaveDirty();
         }
 
-        return playerHatData.write(new CompoundNBT());
+        return playerHatData;
     }
 
-    public static boolean useInventory(@Nonnull PlayerEntity player)
+    public static boolean useInventory(Player player)
     {
-        return (!player.world.isRemote || Hats.eventHandlerClient.serverHasMod) && !(player.isCreative() && !Hats.configServer.enableCreativeModeHatHunting) && !EntityHelper.hasCompletedAdvancement(Advancements.ALL_VARIANTS, player);
+        if(player.isCreative() && !Hats.configServer.enableCreativeModeHatHunting)
+        {
+            return false;
+        }
+        return player instanceof ServerPlayer serverPlayer ? !Advancements.hasAllVariants(serverPlayer) : clientServerHasMod && !clientHasAllVariants;
     }
 
     // ItemStack based functions
 
-    public static HatsSavedData.HatPart getHatPart(ItemStack is) //Please check that it's ItemHatLauncher first
+    public static HatsSavedData.HatPart getHatPart(ItemStack is) //Please check that it's ItemHatLauncher first. This is a copy.
     {
-        return is.getCapability(HatsSavedData.HatPart.CAPABILITY_INSTANCE).orElseThrow(() -> new IllegalArgumentException("Item " + is.toString() + " has no hat capabilities"));
+        return HatsSavedData.HatPart.fromTag(is.getOrDefault(Hats.HAT_COMPONENT, ItemHatLauncher.RANDOM_HAT).copyTag());
     }
 
-    public static void setHatPart(ItemStack is, @Nonnull HatsSavedData.HatPart part)
+    public static void setHatPart(ItemStack is, HatsSavedData.HatPart part)
     {
-        getHatPart(is).copy(part);
-        is.getOrCreateTag().put(ItemHatLauncher.STACK_HAT_PART_TAG, part.write(new CompoundNBT()));
+        is.set(Hats.HAT_COMPONENT, CustomData.of(part.write(new CompoundTag())));
     }
 
-    public static @Nullable HatsSavedData.HatPart getRandomHat(PlayerEntity player) //WE CONSUME THE HAT. Be mindful of use
+    public static HatsSavedData.@Nullable HatPart getRandomHat(Player player) //WE CONSUME THE HAT. Be mindful of use
     {
         HatsSavedData.HatPart part = null;
 
@@ -613,13 +549,13 @@ public class HatHandler //Handles most of the server-related things.
                     int tries = 0;
                     while(tries++ < 10) // 10 should be enough
                     {
-                        HatsSavedData.HatPart oriHatPart = source.get(player.getRNG().nextInt(source.size()));
+                        HatsSavedData.HatPart oriHatPart = source.get(player.getRandom().nextInt(source.size()));
                         HatsSavedData.HatPart copyHatPart = oriHatPart.createCopy();
                         copyHatPart.minusByOne(currentlyWearing);
 
                         if(copyHatPart.count > 0) //this is a valid random hat
                         {
-                            HatsSavedData.HatPart partToReturn = copyHatPart.createRandom(player.getRNG());
+                            HatsSavedData.HatPart partToReturn = copyHatPart.createRandom(player.getRandom());
                             oriHatPart.minusByOne(partToReturn);
 
                             part = partToReturn;
@@ -632,7 +568,7 @@ public class HatHandler //Handles most of the server-related things.
             }
             else //DO NOT USE INVENTORY!!
             {
-                part = source.get(player.getRNG().nextInt(source.size())).createRandom(player.getRNG()); //This creates a copy of
+                part = source.get(player.getRandom().nextInt(source.size())).createRandom(player.getRandom()); //This creates a copy of
             }
         }
         if(part != null)
@@ -640,15 +576,15 @@ public class HatHandler //Handles most of the server-related things.
             HatInfo info = HatResourceHandler.getInfo(part);
             if(info != null)
             {
-                resolvePartConflicts(part, info, player.getRNG());
+                resolvePartConflicts(part, info, player.getRandom());
             }
         }
         return part;
     }
 
-    private static void resolvePartConflicts(HatsSavedData.HatPart part, HatInfo info, Random random)
+    private static void resolvePartConflicts(HatsSavedData.HatPart part, HatInfo info, RandomSource random)
     {
-        HashMap<HatsSavedData.HatPart, HatInfo> parts = new HashMap<>();
+        IdentityHashMap<HatsSavedData.HatPart, HatInfo> parts = new IdentityHashMap<>();
         HashMap<String, ArrayList<HatInfo>> conflicts = new HashMap<>();
         for(HatsSavedData.HatPart hatPart : part.hatParts)
         {
@@ -684,18 +620,21 @@ public class HatHandler //Handles most of the server-related things.
 
         for(HatsSavedData.HatPart hatPart : part.hatParts)
         {
-            resolvePartConflicts(hatPart, parts.get(hatPart), random);
+            if(parts.containsKey(hatPart))
+            {
+                resolvePartConflicts(hatPart, parts.get(hatPart), random);
+            }
         }
     }
 
-    public static void removeOneFromInventory(ServerPlayerEntity player, HatsSavedData.HatPart part)
+    public static void removeOneFromInventory(ServerPlayer player, HatsSavedData.HatPart part)
     {
         ArrayList<HatsSavedData.HatPart> playerInventory = getPlayerInventory(player);
         for(HatsSavedData.HatPart hatPart : playerInventory)
         {
             if(hatPart.minusByOne(part))
             {
-                Hats.channel.sendTo(new PacketUpdateHats(hatPart.write(new CompoundNBT()), false), player);
+                Payloads.sendHatUpdate(player, hatPart);
 
                 markSaveDirty();
                 break;
@@ -703,20 +642,20 @@ public class HatHandler //Handles most of the server-related things.
         }
     }
 
-    public static void setHatLauncherCustomisation(ServerPlayerEntity player, HatsSavedData.HatPart newHat)
+    public static void setHatLauncherCustomisation(ServerPlayer player, HatsSavedData.HatPart newHat)
     {
-        ItemStack is = DualHandedItem.getUsableDualHandedItem(player);
+        ItemStack is = ItemHatLauncher.getUsableLauncher(player);
         if(is.getItem() instanceof ItemHatLauncher)
         {
             HatsSavedData.HatPart part = newHat.createCopy();
             part.removeHiddenChildren();
             part.setCountOfAllTo(1);
             setHatPart(is, part);
-            player.inventory.markDirty();
+            player.getInventory().setChanged();
         }
     }
 
-    public static boolean playerHasHat(PlayerEntity player, HatsSavedData.HatPart part, boolean minusWearing)
+    public static boolean playerHasHat(Player player, HatsSavedData.HatPart part, boolean minusWearing)
     {
         if(useInventory(player))
         {

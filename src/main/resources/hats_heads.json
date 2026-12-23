@@ -1,0 +1,114 @@
+{
+  "minecraft:armor_stand": {
+    "disabled": true
+  },
+  "minecraft:mannequin": {
+    "disabled": true
+  },
+  "minecraft:ender_dragon": {
+    "boss": true
+  },
+  "minecraft:wither": {
+    "boss": true,
+    "heads": [
+      {
+        "part": "center_head"
+      },
+      {
+        "part": "right_head"
+      },
+      {
+        "part": "left_head"
+      }
+    ]
+  },
+  "minecraft:hoglin": {
+    "heads": [
+      {
+        "part": "head",
+        "offset": [ 0, 0, 0 ],
+        "scale": 1.75
+      }
+    ]
+  },
+  "minecraft:zoglin": {
+    "heads": [
+      {
+        "part": "head",
+        "offset": [ 0, 0, 0 ],
+        "scale": 1.75
+      }
+    ]
+  },
+  "minecraft:slime": {
+    "heads": [
+      {
+        "part": "cube",
+        "offset": [ 0, 16, 0 ],
+        "scale": 1
+      }
+    ]
+  },
+  "minecraft:magma_cube": {
+    "heads": [
+      {
+        "part": "cube0",
+        "offset": [ 0, 16, 0 ],
+        "scale": 1
+      }
+    ]
+  },
+  "minecraft:goat": {
+    "heads": [
+      {
+        "part": "head/nose"
+      }
+    ]
+  },
+  "minecraft:camel": {
+    "heads": [
+      {
+        "part": "head",
+        "offset": [ 0, -21, -11.5 ],
+        "scale": 0.875
+      }
+    ]
+  },
+  "minecraft:camel_husk": {
+    "heads": [
+      {
+        "part": "head",
+        "offset": [ 0, -21, -11.5 ],
+        "scale": 0.875
+      }
+    ]
+  },
+  "minecraft:parrot": {
+    "heads": [
+      {
+        "scale": 0.5
+      }
+    ]
+  },
+  "minecraft:tropical_fish": {
+    "heads": [
+      {
+        "scale": 0.4
+      }
+    ]
+  },
+  "minecraft:nautilus": {
+    "heads": [
+      {
+        "part": "shell"
+      }
+    ]
+  },
+  "minecraft:zombie_nautilus": {
+    "heads": [
+      {
+        "part": "shell"
+      }
+    ]
+  }
+}

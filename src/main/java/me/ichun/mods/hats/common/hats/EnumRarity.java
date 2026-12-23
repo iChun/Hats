@@ -1,21 +1,21 @@
 package me.ichun.mods.hats.common.hats;
 
-import net.minecraft.util.text.TextFormatting;
+import net.minecraft.ChatFormatting;
 
 public enum EnumRarity
 {
     //Keep in order of increasing rarity
-    COMMON(TextFormatting.WHITE),
-    UNCOMMON(TextFormatting.GREEN),
-    RARE(TextFormatting.BLUE),
-    EPIC(TextFormatting.LIGHT_PURPLE),
-    LEGENDARY(TextFormatting.GOLD);
+    COMMON(ChatFormatting.WHITE),
+    UNCOMMON(ChatFormatting.GREEN),
+    RARE(ChatFormatting.BLUE),
+    EPIC(ChatFormatting.LIGHT_PURPLE),
+    LEGENDARY(ChatFormatting.GOLD);
 
-    private final TextFormatting colour;
+    private final ChatFormatting colour;
 
-    EnumRarity(TextFormatting colour) {this.colour = colour;}
+    EnumRarity(ChatFormatting colour) {this.colour = colour;}
 
-    public TextFormatting getColour()
+    public ChatFormatting getColour()
     {
         return colour;
     }

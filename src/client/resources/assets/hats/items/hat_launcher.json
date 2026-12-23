@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "hats:hat_launcher",
+    "base": "hats:item/hat_launcher"
+  }
+}

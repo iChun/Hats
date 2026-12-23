@@ -1,28 +1,25 @@
 package me.ichun.mods.hats.common.hats;
 
 import com.google.common.base.Splitter;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import me.ichun.mods.hats.common.Hats;
+import me.ichun.mods.hats.common.tabula.Project;
 import me.ichun.mods.hats.common.world.HatsSavedData;
-import me.ichun.mods.ichunutil.common.module.tabula.formats.ImportList;
-import me.ichun.mods.ichunutil.common.module.tabula.project.Project;
-import me.ichun.mods.ichunutil.common.util.IOUtil;
-import net.minecraftforge.fml.loading.FMLPaths;
-import org.apache.commons.io.FileUtils;
+import net.fabricmc.loader.api.FabricLoader;
 
-import javax.annotation.Nonnull;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 public class HatResourceHandler
 {
@@ -42,33 +39,51 @@ public class HatResourceHandler
 
             try
             {
-                hatsDir = FMLPaths.MODSDIR.get().resolve(Hats.MOD_ID);
-                if(!Files.exists(hatsDir)) Files.createDirectory(hatsDir);
+                hatsDir = FabricLoader.getInstance().getGameDir().resolve("mods").resolve(Hats.MOD_ID);
+                Files.createDirectories(hatsDir);
 
-                File extractedMarker = new File(hatsDir.toFile(), "files.extracted");
-                if(!extractedMarker.exists()) //presume we haven't extracted anything yet
+                Path extractedMarker = hatsDir.resolve("files.extracted");
+                if(!Files.exists(extractedMarker)) //presume we haven't extracted anything yet
                 {
-                    InputStream in = Hats.class.getResourceAsStream("/hats.zip");
-                    if(in != null)
-                    {
-                        Hats.LOGGER.info("Extracted {} Hat files.", IOUtil.extractFiles(hatsDir, in, true));
-                    }
-                    else
-                    {
-                        Hats.LOGGER.error("Error extracting hats.zip. InputStream was null.");
-                    }
+                    Hats.LOGGER.info("Extracted {} Hat files.", extractHats());
 
-                    FileUtils.writeStringToFile(extractedMarker, "", StandardCharsets.UTF_8);
+                    Files.writeString(extractedMarker, "");
                 }
             }
             catch(IOException e)
             {
-                Hats.LOGGER.fatal("Error initialising Hats resources!");
-                e.printStackTrace();
+                Hats.LOGGER.fatal("Error initialising Hats resources!", e);
                 return false;
             }
         }
         return init;
+    }
+
+    public static int extractHats() throws IOException //returns the number of files
+    {
+        InputStream in = Hats.class.getResourceAsStream("/hats.zip");
+        if(in == null)
+        {
+            throw new IOException("hats.zip is missing from the mod");
+        }
+
+        int count = 0;
+        try(ZipInputStream zip = new ZipInputStream(in))
+        {
+            ZipEntry entry;
+            while((entry = zip.getNextEntry()) != null)
+            {
+                Path target = hatsDir.resolve(entry.getName()).normalize();
+                if(entry.isDirectory() || !target.startsWith(hatsDir.normalize()))
+                {
+                    continue;
+                }
+                Files.createDirectories(target.getParent());
+                Files.copy(zip, target, StandardCopyOption.REPLACE_EXISTING);
+                count++;
+            }
+        }
+        return count;
     }
 
     public static Path getHatsDir()
@@ -84,12 +99,22 @@ public class HatResourceHandler
         int count = 0;
         try
         {
-            count += IOUtil.scourDirectoryForFiles(getHatsDir(), p -> p.getFileName().toString().endsWith(".tbl") && readHat(p.toFile())); //tabula format
+            List<Path> files;
+            try(Stream<Path> stream = Files.walk(getHatsDir()))
+            {
+                files = stream.filter(p -> p.getFileName().toString().endsWith(".tbl")).sorted().toList();
+            }
+            for(Path file : files)
+            {
+                if(readHat(file.toFile()))
+                {
+                    count++;
+                }
+            }
         }
         catch(IOException e)
         {
-            Hats.LOGGER.error("Error loading Hat files.");
-            e.printStackTrace();
+            Hats.LOGGER.error("Error loading Hat files.", e);
         }
 
         int accessoryCount = HAT_ACCESSORIES.size();
@@ -120,68 +145,49 @@ public class HatResourceHandler
 
     public static boolean readHat(File file)
     {
-        Project project = ImportList.createProjectFromFile(file);
-        if(project == null)
+        Project project;
+        try
         {
-            Hats.LOGGER.warn("Error reading Tabula file: {}", file);
+            project = Project.read(file);
+        }
+        catch(IOException e)
+        {
+            Hats.LOGGER.warn("Error reading Tabula file: {}", file, e);
             return false;
+        }
+
+        if(project.textureBytes == null)
+        {
+            Hats.LOGGER.warn("Tabula file has no texture, rejecting: {}", file);
+            return false;
+        }
+
+        String hatName = file.getName().substring(0, file.getName().length() - 4);
+
+        HatInfo hatInfo;
+        try
+        {
+            hatInfo = createHatInfoFor(hatName, project);
+        }
+        catch(RuntimeException e)
+        {
+            Hats.LOGGER.warn("Tabula file is malformed, rejecting: {}", file, e);
+            return false;
+        }
+
+        if(hatInfo.accessoryFor == null) //it is a base had
+        {
+            HATS.put(hatName, hatInfo);
         }
         else
         {
-            if(project.getTextureBytes() == null)
-            {
-                Hats.LOGGER.warn("Tabula file has no texture, rejecting: {}", file);
-                return false;
-            }
-
-            if(project.tampered)
-            {
-                Hats.LOGGER.warn("This hat file was tampered (which will be loaded anyway): {}", file);
-            }
-
-            if(project.isOldTabula)
-            {
-                repairOldHat(file, project);
-                Hats.LOGGER.warn("Loaded an old Tabula file. Updating to new Tabula & Hats format: {}", file);
-            }
-
-            //            if(file.getAbsolutePath().contains("mods\\hats\\_PORTALCRAFTER51"))
-            //            {
-            //                project.author = "Portalcrafter51";
-            //                project.save(file);
-            //                Hats.LOGGER.info("Resaved: {}", file);
-            //            }
-            //            if(file.getAbsolutePath().contains("mods\\hats\\_THEMUSHROOMCOW"))
-            //            {
-            //                project.author = "The_Mushroomcow";
-            //                project.save(file);
-            //                Hats.LOGGER.info("Resaved: {}", file);
-            //            }
-            //            if(file.getAbsolutePath().contains("mods\\hats\\_MRHAZARD"))
-            //            {
-            //                project.author = "Mr_Hazard";
-            //                project.save(file);
-            //                Hats.LOGGER.info("Resaved: {}", file);
-            //            }
-
-            String hatName = file.getName().substring(0, file.getName().length() - 4);
-
-            HatInfo hatInfo = createHatInfoFor(hatName, project);
-
-            if(hatInfo.accessoryFor == null) //it is a base had
-            {
-                HATS.put(hatName, hatInfo);
-            }
-            else
-            {
-                HAT_ACCESSORIES.add(hatInfo);
-            }
-
-            return true;
+            HAT_ACCESSORIES.add(hatInfo);
         }
+
+        return true;
     }
 
-    private static HatInfo createHatInfoFor(@Nonnull String name, @Nonnull Project project)
+    private static HatInfo createHatInfoFor(String name, Project project)
     {
         return new HatInfo(name, project);
     }
@@ -222,17 +228,6 @@ public class HatResourceHandler
     public static HatInfo getInfo(HatsSavedData.HatPart part)
     {
         return HATS.get(part.name);
-    }
-
-    public static HatInfo getInfoAndSetToPart(HatsSavedData.HatPart part) //For rendering and hat entity calculation
-    {
-        HatInfo hatInfo = getInfo(part);
-        if(hatInfo != null)
-        {
-            hatInfo.matchPart(part);
-            return hatInfo;
-        }
-        return null;
     }
 
     public static ArrayList<HatsSavedData.HatPart> getAllHatsAsHatParts(int count)
@@ -288,64 +283,4 @@ public class HatResourceHandler
         return null;
     }
 
-    private static void repairOldHat(File file, Project project)
-    {
-        project.name = file.getName().substring(0, file.getName().length() - 4);
-        project.author = "";
-        project.isOldTabula = false;
-        project.isDirty = true;
-        ArrayList<Project.Part> allParts = project.getAllParts();
-        for(Project.Part part : allParts)
-        {
-            part.rotPY -= 16F; //we move the hat template up
-        }
-        project.save(file);
-    }
-
-    private static void parseMeta(File file, Project project)
-    {
-        boolean hasForcePool = false;
-        boolean hasPool = false;
-        for(int i = project.notes.size() - 1; i >= 0; i--)
-        {
-            String note = project.notes.get(i);
-            if(note.startsWith("Hats:{"))//we found the meta
-            {
-                project.notes.remove(i);
-                try
-                {
-                    JsonObject element = new JsonParser().parse(note.substring(5).trim()).getAsJsonObject();
-                    if(element.has("uuid"))
-                    {
-                        project.notes.add("hats-contributor-uuid:" + element.get("uuid").getAsString());
-                    }
-                    if(element.has("isMiniMe"))
-                    {
-                        project.notes.add("hats-contributor-mini-me:" + element.get("isMiniMe").getAsBoolean());
-                    }
-                }
-                catch(Throwable t)
-                {
-                    t.printStackTrace();
-                }
-            }
-            if(note.startsWith("hats-rarity"))
-            {
-                hasForcePool = true;
-            }
-            if(note.startsWith("hats-pool"))
-            {
-                hasPool = true;
-            }
-        }
-        if(!hasForcePool)
-        {
-            project.notes.add("hats-rarity:legendary");
-        }
-        if(!hasPool)
-        {
-            project.notes.add("hats-pool:contributors");
-        }
-        project.save(file);
-    }
 }

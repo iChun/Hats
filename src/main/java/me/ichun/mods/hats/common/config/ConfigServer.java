@@ -1,256 +1,169 @@
 package me.ichun.mods.hats.common.config;
 
+import com.google.gson.JsonParseException;
 import me.ichun.mods.hats.common.Hats;
 import me.ichun.mods.hats.common.hats.EnumRarity;
 import me.ichun.mods.hats.common.hats.HatHandler;
-import me.ichun.mods.ichunutil.common.config.ConfigBase;
-import me.ichun.mods.ichunutil.common.config.annotations.CategoryDivider;
-import me.ichun.mods.ichunutil.common.config.annotations.Prop;
-import me.ichun.mods.ichunutil.common.module.tabula.project.Project;
-import net.minecraft.util.ResourceLocation;
-import net.minecraft.util.ResourceLocationException;
-import net.minecraft.util.Util;
-import net.minecraftforge.fml.ModLoadingContext;
-import net.minecraftforge.fml.common.thread.EffectiveSide;
-import net.minecraftforge.fml.config.ModConfig;
-import net.minecraftforge.fml.server.ServerLifecycleHooks;
-import org.apache.commons.lang3.RandomStringUtils;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import org.jspecify.annotations.Nullable;
 
-import javax.annotation.Nonnull;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
+import java.util.UUID;
 
-public class ConfigServer extends ConfigBase
+/**
+ * The server's config. Clients use the one the server sends them while they're connected.
+ */
+public class ConfigServer extends JsonConfig
 {
-    @CategoryDivider(name = "hatRandomisation")
+    //Hat randomisation
     public String randSeed = ""; //An empty string denotes a seed that is not set yet.
-
-    @Prop(min = 0.0D, max = 1.0D)
     public double hatChance = 0.1D; //10% chance
-
-    @Prop(validator = "overrideChance")
-    public List<String> entityOverrideChance = new ArrayList<>();
-
+    public List<String> entityOverrideChance = new ArrayList<>(); //"minecraft:pig,100"
     public List<String> disabledMobs = new ArrayList<>();
-
-    @Prop(validator = "numbersOnly")
-    public List<String> rarityWeight = Util.make(new ArrayList<>(), list -> {
-        list.add("21"); //Common - White
-        list.add("13"); //Uncommon - Green
-        list.add("8"); //Rare - Blue
-        list.add("5"); //Epic - Purple
-        list.add("3"); //Legendary - Gold
-    });
-
-    @Prop(validator = "numbersOnly")
-    public List<String> rarityCost = Util.make(new ArrayList<>(), list -> {
-        list.add("10"); //Common - White
-        list.add("20"); //Uncommon - Green
-        list.add("40"); //Rare - Blue
-        list.add("70"); //Epic - Purple
-        list.add("110"); //Legendary - Gold
-    });
-
-    @Prop(min = 0.0D, max = 1.0D)
+    public List<Integer> rarityWeight = new ArrayList<>(List.of(21, 13, 8, 5, 3)); //Common, Uncommon, Rare, Epic, Legendary
+    public List<Integer> rarityCost = new ArrayList<>(List.of(10, 20, 40, 70, 110));
     public double bossHatChanceBonus = 0.1D;
-
-    @Prop(min = 0.0D, max = 1.0D)
     public double bossRarityBonus = 0.2D;
 
-    @CategoryDivider(name = "gameplay")
+    //Gameplay
     public boolean allowFileTransfer = true;
-
-    @Prop(min = 0)
     public double accessoryCostMultiplier = 1.5D;
-
-    @Prop(min = 0)
-    public double salesCostMultiplier = 10D;
-
-    @Prop(min = 0, max = 2)
     public int enabledGuiStyle = 2; //0 = disabled, 1 = simple, 2 = fancy
-
     public boolean sendNewHatToastPrompt = true;
-
     public boolean enableCreativeModeHatHunting = false;
-
     public boolean mobHatTakeover = true;
-
-    @Prop(min = 0)
     public int hatEntityLifespan = 6000;
-
     public boolean hatLauncherReplacesPlayerHat = true;
-
     public boolean hatLauncherDoesNotRemoveHatFromInventory = true;
 
     //======================================================//
 
-    public transient HashMap<ResourceLocation, Integer> entityOverrideChanceParsed = new HashMap<>();
+    public transient HashMap<Identifier, Integer> entityOverrideChanceParsed = new HashMap<>();
 
     public transient ArrayList<Double> rarityMeasure = new ArrayList<>();
     public transient ArrayList<Double> rarityIndividual = new ArrayList<>();
 
     public transient EnumMap<EnumRarity, Integer> tokensByRarity = new EnumMap<>(EnumRarity.class);
 
-    public ConfigServer()
+    public static ConfigServer load()
     {
-        super(ModLoadingContext.get().getActiveContainer().getModId() + "-server.toml");
+        ConfigServer config = load(ConfigServer.class, new ConfigServer());
+        if(config.randSeed == null || config.randSeed.isEmpty())
+        {
+            config.randSeed = UUID.randomUUID().toString();
+            config.save();
+        }
+        return config;
     }
 
     @Override
-    public synchronized void onConfigLoaded() //synchronised cause a client and server share it.
+    protected String fileName()
     {
-        if(EffectiveSide.get().isClient() && (ServerLifecycleHooks.getCurrentServer() != null && ServerLifecycleHooks.getCurrentServer().isSinglePlayer())) //we're on single player, let's not reload the pool.
-        {
-            return;
-        }
+        return "server.json";
+    }
 
-        if(randSeed.isEmpty())
-        {
-            randSeed = RandomStringUtils.randomAscii(Project.IDENTIFIER_LENGTH);
+    public String toJson()
+    {
+        return GSON.toJson(this);
+    }
 
-            save();
+    public static @Nullable ConfigServer fromJson(String json)
+    {
+        try
+        {
+            return GSON.fromJson(json, ConfigServer.class);
         }
+        catch(JsonParseException e)
+        {
+            Hats.LOGGER.error("Server sent an invalid config", e);
+            return null;
+        }
+    }
+
+    @Override
+    public synchronized void onConfigLoaded()
+    {
+        hatChance = Mth.clamp(hatChance, 0D, 1D);
+        bossHatChanceBonus = Mth.clamp(bossHatChanceBonus, 0D, 1D);
+        bossRarityBonus = Mth.clamp(bossRarityBonus, 0D, 1D);
+        accessoryCostMultiplier = Math.max(0D, accessoryCostMultiplier);
+        hatEntityLifespan = Math.max(0, hatEntityLifespan);
 
         parseOverrideChance();
 
         EnumRarity[] rarities = EnumRarity.values();
-        int totalRarities = rarities.length;
 
         //Calculate the rarities
-        rarityMeasure.clear();
-        rarityIndividual.clear();
-        if(rarityWeight.size() != totalRarities)
-        {
-            Hats.LOGGER.warn("We don't have (exactly) " + totalRarities + " different rarity weights! Any shortage will be replaced with 0");
-        }
-
-        ArrayList<Integer> weights = new ArrayList<>();
-        for(int i = 0; i < Math.min(rarityWeight.size(), totalRarities); i++)
-        {
-            weights.add(Integer.parseInt(rarityWeight.get(i)));
-        }
-
-        while(weights.size() < totalRarities)
-        {
-            weights.add(0);
-        }
-
-        int total = 0;
-        for(Integer weight : weights)
-        {
-            total += weight;
-        }
-
+        List<Integer> weights = perRarity("rarityWeight", rarityWeight);
+        int total = weights.stream().mapToInt(Integer::intValue).sum();
         if(total == 0)
         {
             Hats.LOGGER.warn("We can't have 0 weight! Forcing 1 weight to COMMON");
-            weights.remove(0);
-            weights.add(0, 1);
+            weights.set(0, 1);
             total = 1;
         }
 
+        rarityMeasure.clear();
+        rarityIndividual.clear();
         double stack = 0;
-        for(Integer weight : weights)
+        for(int weight : weights)
         {
-            stack += (double)weight;
+            stack += weight;
             rarityIndividual.add(weight / (double)total);
             rarityMeasure.add(stack / total);
         }
-        //Done calculating rarities
 
         //Calculate coin costs
         tokensByRarity.clear();
-        if(rarityCost.size() != totalRarities)
-        {
-            Hats.LOGGER.warn("We don't have (exactly) " + totalRarities + " different rarity costs! Any shortage will be replaced with 0");
-        }
-
-        ArrayList<Integer> costs = new ArrayList<>();
-        for(int i = 0; i < Math.min(rarityCost.size(), totalRarities); i++)
-        {
-            costs.add(Integer.parseInt(rarityCost.get(i)));
-        }
-
-        while(costs.size() < totalRarities)
-        {
-            costs.add(0);
-        }
-
+        List<Integer> costs = perRarity("rarityCost", rarityCost);
         for(int i = 0; i < rarities.length; i++)
         {
             tokensByRarity.put(rarities[i], costs.get(i));
         }
-        //Done calculating coin costs.
 
         HatHandler.allocateHatPools();
     }
 
-    public boolean numbersOnly(Object o)
+    private static List<Integer> perRarity(String option, @Nullable List<Integer> values)
     {
-        if(o instanceof String)
+        int count = EnumRarity.values().length;
+        if(values == null || values.size() != count)
         {
-            try
-            {
-                return Integer.parseInt((String)o) >= 0;
-            }
-            catch(NumberFormatException e)
-            {
-                return false;
-            }
+            Hats.LOGGER.warn("{} doesn't have (exactly) {} values! Any shortage will be replaced with 0", option, count);
         }
-        return false;
+
+        List<Integer> result = new ArrayList<>();
+        for(int i = 0; i < count; i++)
+        {
+            Integer value = values != null && i < values.size() ? values.get(i) : null;
+            result.add(value != null ? Math.max(0, value) : 0);
+        }
+        return result;
     }
 
-    public boolean overrideChance(Object o)
-    {
-        if(o instanceof String)
-        {
-            String[] split = ((String)o).split(",");
-            if(split.length == 2)
-            {
-                try
-                {
-                    new ResourceLocation(split[0]);
-                    int chance = Integer.parseInt(split[1]);
-                    return chance >= 0 && chance <= 100;
-                }
-                catch(ResourceLocationException | NumberFormatException ignored){}
-            }
-        }
-        return false;
-    }
-
-    public void parseOverrideChance()
+    private void parseOverrideChance()
     {
         entityOverrideChanceParsed.clear();
 
         for(String s : entityOverrideChance)
         {
             String[] split = s.split(",");
-            entityOverrideChanceParsed.put(new ResourceLocation(split[0]), Integer.parseInt(split[1]));
+            try
+            {
+                Identifier id = split.length == 2 ? Identifier.tryParse(split[0].trim()) : null;
+                int chance = id != null ? Integer.parseInt(split[1].trim()) : -1;
+                if(chance >= 0 && chance <= 100)
+                {
+                    entityOverrideChanceParsed.put(id, chance);
+                    continue;
+                }
+            }
+            catch(NumberFormatException ignored){}
+            Hats.LOGGER.warn("Ignoring invalid entityOverrideChance: {}", s);
         }
-    }
-
-    @Nonnull
-    @Override
-    public String getModId()
-    {
-        return Hats.MOD_ID;
-    }
-
-    @Nonnull
-    @Override
-    public String getConfigName()
-    {
-        return Hats.MOD_NAME;
-    }
-
-    @Nonnull
-    @Override
-    public ModConfig.Type getConfigType()
-    {
-        return ModConfig.Type.SERVER;
     }
 }

@@ -1,0 +1,34 @@
+{
+  "parent": "hats:hats/hats_unlocked_25",
+  "display": {
+    "icon": {
+      "id": "hats:hat_launcher",
+      "components": {
+        "minecraft:item_model": "hats:advancement/hat50"
+      }
+    },
+    "title": {
+      "translate": "hats.advancement.hatsUnlocked50.title"
+    },
+    "description": {
+      "translate": "hats.advancement.hatsUnlocked50.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "hats_unlocked": {
+      "trigger": "hats:hats_unlocked",
+      "conditions": {
+        "count": 50
+      }
+    }
+  },
+  "requirements": [
+    [
+      "hats_unlocked"
+    ]
+  ]
+}

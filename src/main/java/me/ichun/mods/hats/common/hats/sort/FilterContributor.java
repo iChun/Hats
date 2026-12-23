@@ -4,14 +4,13 @@ import me.ichun.mods.hats.common.hats.HatInfo;
 import me.ichun.mods.hats.common.hats.HatResourceHandler;
 import me.ichun.mods.hats.common.world.HatsSavedData;
 
-import javax.annotation.Nonnull;
 import java.util.ArrayList;
 import java.util.List;
 
 public class FilterContributor extends HatSorter
 {
     @Override
-    @Nonnull
+    
     public String type()
     {
         return "filterContributor";

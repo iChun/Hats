@@ -1,53 +1,92 @@
 package me.ichun.mods.hats.common.world;
 
-import me.ichun.mods.hats.common.hats.HatHandler;
-import net.minecraft.nbt.CompoundNBT;
-import net.minecraft.util.Direction;
-import net.minecraft.util.ResourceLocation;
-import net.minecraft.world.storage.WorldSavedData;
-import net.minecraftforge.common.capabilities.Capability;
-import net.minecraftforge.common.capabilities.CapabilityInject;
-import net.minecraftforge.common.capabilities.ICapabilitySerializable;
-import net.minecraftforge.common.util.LazyOptional;
+import me.ichun.mods.hats.common.Hats;
+import com.mojang.serialization.Codec;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.datafix.DataFixTypes;
+import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraft.world.level.saveddata.SavedDataType;
+import net.minecraft.world.level.storage.LevelResource;
 
-import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 
-public class HatsSavedData extends WorldSavedData
+public class HatsSavedData extends SavedData
 {
     public static final String ID = "hats_save";
+    public static final SavedDataType<HatsSavedData> TYPE = new SavedDataType<>(Hats.id(ID), HatsSavedData::new, CompoundTag.CODEC.xmap(HatsSavedData::fromTag, data -> data.write(new CompoundTag())), DataFixTypes.SAVED_DATA_COMMAND_STORAGE);
+
     public HashMap<UUID, PlayerHatData> playerHats = new HashMap<>();
 
-    public HatsSavedData()
+    public static HatsSavedData get(MinecraftServer server)
     {
-        super(ID);
+        HatsSavedData data = server.getDataStorage().computeIfAbsent(TYPE);
+        if(data.playerHats.isEmpty())
+        {
+            data.importLegacy(server.getWorldPath(LevelResource.ROOT).resolve("data").resolve(ID + ".dat"));
+        }
+        return data;
     }
 
-    @Override
-    public void read(CompoundNBT tag)
+    private static HatsSavedData fromTag(CompoundTag tag)
     {
-        playerHats.clear();
+        HatsSavedData data = new HatsSavedData();
+        data.read(tag);
+        return data;
+    }
 
-        int count = tag.getInt("count");
-        for(int i = 0; i < count; i++)
+    //Worlds last saved with the Forge version keep the hats in data/hats_save.dat
+    private void importLegacy(Path file)
+    {
+        if(Files.exists(file))
         {
-            PlayerHatData playerData = new PlayerHatData();
-            playerData.read(tag.getCompound("hats_" + i));
-
-            playerHats.put(playerData.owner, playerData);
+            try
+            {
+                read(NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap()).getCompoundOrEmpty("data"));
+                setDirty();
+                Hats.LOGGER.info("Imported the hats of {} players from {}", playerHats.size(), file);
+            }
+            catch(IOException e)
+            {
+                Hats.LOGGER.error("Could not import old hats save {}", file, e);
+            }
         }
     }
 
-    @Override
-    public CompoundNBT write(CompoundNBT tag)
+    public void read(CompoundTag tag)
+    {
+        playerHats.clear();
+
+        int count = tag.getIntOr("count", 0);
+        for(int i = 0; i < count; i++)
+        {
+            PlayerHatData playerData = new PlayerHatData();
+            playerData.read(tag.getCompoundOrEmpty("hats_" + i));
+
+            if(playerData.owner != null)
+            {
+                playerHats.put(playerData.owner, playerData);
+            }
+        }
+    }
+
+    public CompoundTag write(CompoundTag tag)
     {
         tag.putInt("count", playerHats.size());
 
         int i = 0;
-        for(Map.Entry<UUID, PlayerHatData> entry : playerHats.entrySet())
+        for(PlayerHatData data : playerHats.values())
         {
-            tag.put("hats_" + i, entry.getValue().write(new CompoundNBT()));
+            tag.put("hats_" + i, data.write(new CompoundTag()));
             i++;
         }
 
@@ -67,19 +106,19 @@ public class HatsSavedData extends WorldSavedData
             this.owner = owner;
         }
 
-        public void read(CompoundNBT tag)
+        public void read(CompoundTag tag)
         {
             hatParts.clear();
 
-            owner = tag.getUniqueId("owner");
+            owner = tag.read("owner", UUIDUtil.CODEC).orElse(null);
 
-            tokenCount = tag.getInt("tokenCount");
+            tokenCount = tag.getIntOr("tokenCount", 0);
 
-            int count = tag.getInt("partCount");
+            int count = tag.getIntOr("partCount", 0);
 
             for(int i = 0; i < count; i++)
             {
-                CompoundNBT hatTag = tag.getCompound("hat_" + i);
+                CompoundTag hatTag = tag.getCompoundOrEmpty("hat_" + i);
                 HatPart part = new HatPart();
                 part.read(hatTag);
 
@@ -90,9 +129,9 @@ public class HatsSavedData extends WorldSavedData
             }
         }
 
-        public CompoundNBT write(CompoundNBT tag)
+        public CompoundTag write(CompoundTag tag)
         {
-            tag.putUniqueId("owner", owner);
+            tag.store("owner", UUIDUtil.CODEC, owner);
 
             tag.putInt("tokenCount", tokenCount);
 
@@ -102,7 +141,7 @@ public class HatsSavedData extends WorldSavedData
             {
                 HatPart part = hatParts.get(i);
 
-                tag.put("hat_" + i, part.write(new CompoundNBT()));
+                tag.put("hat_" + i, part.write(new CompoundTag()));
             }
 
             return tag;
@@ -112,12 +151,14 @@ public class HatsSavedData extends WorldSavedData
     public static class HatPart
             implements Comparable<HatPart>
     {
-        @CapabilityInject(HatPart.class)
-        public static Capability<HatPart> CAPABILITY_INSTANCE;
-        public static final ResourceLocation CAPABILITY_IDENTIFIER = new ResourceLocation("hats", "capability_hat");
+        public static final Codec<HatPart> CODEC = CompoundTag.CODEC.xmap(HatPart::fromTag, part -> part.write(new CompoundTag()));
+        public static final StreamCodec<FriendlyByteBuf, HatPart> STREAM_CODEC = StreamCodec.of((buf, part) -> buf.writeNbt(part.write(new CompoundTag())), buf -> {
+            CompoundTag tag = buf.readNbt();
+            return tag != null ? fromTag(tag) : new HatPart();
+        });
 
         public String name = "";
-        public int count = -1;
+        public int count = -1; //-1 = hasn't been decided yet
         public boolean isFavourite;
         public boolean isNew;
         public boolean isShowing;
@@ -165,7 +206,7 @@ public class HatsSavedData extends WorldSavedData
             return part;
         }
 
-        public HatPart createRandom(Random random)
+        public HatPart createRandom(RandomSource random)
         {
             HatPart part = new HatPart();
             part.copy(this);
@@ -213,7 +254,7 @@ public class HatsSavedData extends WorldSavedData
             return false;
         }
 
-        public void randomize(Random random)
+        public void randomize(RandomSource random)
         {
             this.count = 1;
             this.isShowing = true;
@@ -384,7 +425,7 @@ public class HatsSavedData extends WorldSavedData
             return false;
         }
 
-        public boolean has(@Nonnull String partName) //this better already be lower case
+        public boolean has(String partName) //this better already be lower case
         {
             if(name.toLowerCase(Locale.ROOT).contains(partName))
             {
@@ -478,51 +519,26 @@ public class HatsSavedData extends WorldSavedData
             return flag;
         }
 
-        public void eventDay(int age, float partialTick)
+        public void read(CompoundTag tag)
         {
-            if(colouriser[0] == 0F  && colouriser[1] == 0F && colouriser[2] == 0F)
-            {
-                HatHandler.RAND.setSeed(Math.abs(name.hashCode()));
+            name = tag.getStringOr("name", "");
+            count = tag.getIntOr("count", 0);
+            isFavourite = tag.getBooleanOr("isFavourite", false);
 
-                int ageR = 40 + HatHandler.RAND.nextInt(60);
-                int ageG = 40 + HatHandler.RAND.nextInt(60);
-                int ageB = 40 + HatHandler.RAND.nextInt(60);
+            isNew = tag.getBooleanOr("isNew", false);
 
-                float offsetR = 180 * HatHandler.RAND.nextFloat();
-                float offsetG = 180 * HatHandler.RAND.nextFloat();
-                float offsetB = 180 * HatHandler.RAND.nextFloat();
+            isShowing = tag.getBooleanOr("isShowing", false);
 
-                colouriser[0] = ((float)Math.sin(Math.toRadians(offsetR + ((age + partialTick) / (float)ageR) * 360F)) * 0.5F) + 0.5F;
-                colouriser[1] = ((float)Math.sin(Math.toRadians(offsetG + ((age + partialTick) / (float)ageG) * 360F)) * 0.5F) + 0.5F;
-                colouriser[2] = ((float)Math.sin(Math.toRadians(offsetB + ((age + partialTick) / (float)ageB) * 360F)) * 0.5F) + 0.5F;
-            }
+            colouriser = new float[] { tag.getFloatOr("clrR", 0F), tag.getFloatOr("clrG", 0F), tag.getFloatOr("clrB", 0F), tag.getFloatOr("clrA", 0F) };
+            hsbiser = new float[] { tag.getFloatOr("hsbH", 0F), tag.getFloatOr("hsbS", 0F), tag.getFloatOr("hsbB", 0F) };
+            enchanted = tag.getBooleanOr("enchanted", false);
 
-            for(HatPart hatPart : hatParts)
-            {
-                hatPart.eventDay(age, partialTick);
-            }
-        }
-
-        public void read(CompoundNBT tag)
-        {
-            name = tag.getString("name");
-            count = tag.getInt("count");
-            isFavourite = tag.getBoolean("isFavourite");
-
-            isNew = tag.getBoolean("isNew");
-
-            isShowing = tag.getBoolean("isShowing");
-
-            colouriser = new float[] { tag.getFloat("clrR"), tag.getFloat("clrG"), tag.getFloat("clrB"), tag.getFloat("clrA") };
-            hsbiser = new float[] { tag.getFloat("hsbH"), tag.getFloat("hsbS"), tag.getFloat("hsbB") };
-            enchanted = tag.getBoolean("enchanted");
-
-            int count = tag.getInt("partCount");
+            int count = tag.getIntOr("partCount", 0);
 
             hatParts.clear();
             for(int i = 0; i < count; i++)
             {
-                CompoundNBT partTag = tag.getCompound("part_" + i);
+                CompoundTag partTag = tag.getCompoundOrEmpty("part_" + i);
 
                 HatPart part = new HatPart();
                 part.read(partTag);
@@ -534,37 +550,62 @@ public class HatsSavedData extends WorldSavedData
             }
         }
 
-        public CompoundNBT write(CompoundNBT tag)
+        public CompoundTag write(CompoundTag tag)
         {
+            //Only write what isn't the default, every living entity saves and syncs one of these.
             tag.putString("name", name);
             tag.putInt("count", count);
-            tag.putBoolean("isFavourite", isFavourite);
+            putFlag(tag, "isFavourite", isFavourite);
+            putFlag(tag, "isNew", isNew);
+            putFlag(tag, "isShowing", isShowing);
 
-            tag.putBoolean("isNew", isNew);
+            putValue(tag, "clrR", colouriser[0]);
+            putValue(tag, "clrG", colouriser[1]);
+            putValue(tag, "clrB", colouriser[2]);
+            putValue(tag, "clrA", colouriser[3]);
 
-            tag.putBoolean("isShowing", isShowing);
+            putValue(tag, "hsbH", hsbiser[0]);
+            putValue(tag, "hsbS", hsbiser[1]);
+            putValue(tag, "hsbB", hsbiser[2]);
 
-            tag.putFloat("clrR", colouriser[0]);
-            tag.putFloat("clrG", colouriser[1]);
-            tag.putFloat("clrB", colouriser[2]);
-            tag.putFloat("clrA", colouriser[3]);
+            putFlag(tag, "enchanted", enchanted);
 
-            tag.putFloat("hsbH", hsbiser[0]);
-            tag.putFloat("hsbS", hsbiser[1]);
-            tag.putFloat("hsbB", hsbiser[2]);
-
-            tag.putBoolean("enchanted", enchanted);
-
-            tag.putInt("partCount", hatParts.size());
+            if(!hatParts.isEmpty())
+            {
+                tag.putInt("partCount", hatParts.size());
+            }
 
             for(int i = 0; i < hatParts.size(); i++)
             {
                 HatPart part = hatParts.get(i);
 
-                tag.put("part_" + i, part.write(new CompoundNBT()));
+                tag.put("part_" + i, part.write(new CompoundTag()));
             }
 
             return tag;
+        }
+
+        private static void putFlag(CompoundTag tag, String key, boolean value)
+        {
+            if(value)
+            {
+                tag.putBoolean(key, true);
+            }
+        }
+
+        private static void putValue(CompoundTag tag, String key, float value)
+        {
+            if(value != 0F)
+            {
+                tag.putFloat(key, value);
+            }
+        }
+
+        public static HatPart fromTag(CompoundTag tag)
+        {
+            HatPart part = new HatPart();
+            part.read(tag);
+            return part;
         }
 
         @Override
@@ -632,39 +673,5 @@ public class HatsSavedData extends WorldSavedData
             }
         }
 
-        public static class CapProvider implements ICapabilitySerializable<CompoundNBT>
-        {
-            private final HatPart hatPart;
-            private final LazyOptional<HatPart> optional;
-
-            public CapProvider(HatPart hatPart)
-            {
-                this.hatPart = hatPart;
-                this.optional = LazyOptional.of(() -> hatPart);
-            }
-
-            @Nonnull
-            @Override
-            public <T> LazyOptional<T> getCapability(@Nonnull Capability<T> cap, @Nullable Direction side)
-            {
-                if(cap == CAPABILITY_INSTANCE)
-                {
-                    return optional.cast();
-                }
-                return LazyOptional.empty();
-            }
-
-            @Override
-            public CompoundNBT serializeNBT()
-            {
-                return hatPart.write(new CompoundNBT());
-            }
-
-            @Override
-            public void deserializeNBT(CompoundNBT nbt)
-            {
-                hatPart.read(nbt);
-            }
-        }
     }
 }

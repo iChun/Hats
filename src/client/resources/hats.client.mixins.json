@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "package": "me.ichun.mods.hats.client.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "AvatarRendererMixin",
+    "EnderDragonRendererMixin",
+    "EntityRendererMixin",
+    "ModelPartAccessor"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

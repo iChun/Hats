@@ -1,39 +1,23 @@
 package me.ichun.mods.hats.common.hats;
 
-import com.mojang.blaze3d.matrix.MatrixStack;
-import me.ichun.mods.hats.client.model.ModelHat;
 import me.ichun.mods.hats.common.Hats;
+import me.ichun.mods.hats.common.head.MobHeads;
+import me.ichun.mods.hats.common.tabula.Project;
 import me.ichun.mods.hats.common.world.HatsSavedData;
-import me.ichun.mods.ichunutil.api.common.head.HeadInfo;
-import me.ichun.mods.ichunutil.client.render.NativeImageTexture;
-import me.ichun.mods.ichunutil.common.entity.util.EntityHelper;
-import me.ichun.mods.ichunutil.common.head.HeadHandler;
-import me.ichun.mods.ichunutil.common.iChunUtil;
-import me.ichun.mods.ichunutil.common.module.tabula.project.Project;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.IRenderTypeBuffer;
-import net.minecraft.client.renderer.ItemRenderer;
-import net.minecraft.client.renderer.RenderType;
-import net.minecraft.client.renderer.texture.NativeImage;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.util.ResourceLocation;
-import net.minecraft.util.text.TextFormatting;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.api.distmarker.OnlyIn;
-import net.minecraftforge.fml.loading.FMLEnvironment;
+import net.minecraft.ChatFormatting;
+import net.minecraft.world.entity.LivingEntity;
+import org.jspecify.annotations.Nullable;
 
-import javax.annotation.Nonnull;
-import java.awt.*;
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.util.*;
 import java.util.stream.Collectors;
 
 public class HatInfo
         implements Comparable<HatInfo>
 {
-    public final @Nonnull String name;
-    public final @Nonnull Project project;
+    private static final UUID MINI_ME_UUID = UUID.fromString("DEADBEEF-DEAD-BEEF-DEAD-DEADBEEFD00D");
+
+    public final String name;
+    public final Project project;
     public final ArrayList<HatInfo> accessories = new ArrayList<>();
     public final ArrayList<String> hideParent = new ArrayList<>();
     public final ArrayList<Project.Part> allParts = new ArrayList<>();
@@ -53,36 +37,19 @@ public class HatInfo
     public ArrayList<String> accessoryLayer = new ArrayList<>();
     public String accessoryParent;
 
-    @OnlyIn(Dist.CLIENT)
-    public ModelHat model;
-
-    public float[] colouriser = new float[] { 1F, 1F, 1F, 1F }; //hatpart is invert of this
-    public float[] hsbiser = new float[] { 1F, 1F, 1F }; //hatpart is invert of this
-    public boolean enchanted = false;
-
-    @OnlyIn(Dist.CLIENT)
-    public HashMap<String, NativeImageTexture> hsbToImage;
-
-    public boolean hidden = false; //true to disable rendering
-
-    public HatInfo(@Nonnull String name, @Nonnull Project project) //TODO head top/eye analyser for HeadInfo
+    public HatInfo(String name, Project project) //TODO head top/eye analyser for HeadInfo
     {
         this.name = name;
         this.project = project;
         this.project.name = name;
         this.allParts.addAll(this.project.getAllParts()); //yay optimising?
 
-        if(FMLEnvironment.dist.isClient())
-        {
-            hsbToImage = new HashMap<>();
-        }
-
         findMeta();
     }
 
     public String getDisplayName()
     {
-        return (contributorUUID != null ? TextFormatting.AQUA : getRarity().getColour()).toString() + name;
+        return (contributorUUID != null ? ChatFormatting.AQUA : getRarity().getColour()).toString() + name;
     }
 
     public EnumRarity getRarity()
@@ -95,9 +62,9 @@ public class HatInfo
             }
             else
             {
-                HatHandler.RAND.setSeed(Math.abs((Hats.configServer.randSeed + getFullName()).hashCode()) * 154041013L); //Chat contributed random
+                Random rand = new Random(Math.abs((Hats.configServer.randSeed + getFullName()).hashCode()) * 154041013L); //Chat contributed random
 
-                rarity = HatHandler.getRarityForChance(HatHandler.RAND.nextDouble());
+                rarity = HatHandler.getRarityForChance(rand.nextDouble());
             }
         }
 
@@ -121,127 +88,6 @@ public class HatInfo
             worth = value;
         }
         return worth;
-    }
-
-    @OnlyIn(Dist.CLIENT)
-    public ModelHat getModel()
-    {
-        if(model == null)
-        {
-            model = new ModelHat(this);
-        }
-        return model;
-    }
-
-    @OnlyIn(Dist.CLIENT)
-    public void destroy()
-    {
-        //Don't need to destroy the model
-        project.destroy();
-
-        for(NativeImageTexture value : hsbToImage.values())
-        {
-            Minecraft.getInstance().getTextureManager().deleteTexture(value.getResourceLocation());
-        }
-        hsbToImage.clear();
-
-        for(HatInfo accessory : accessories)
-        {
-            accessory.destroy();
-        }
-    }
-
-    @OnlyIn(Dist.CLIENT)
-    public void render(MatrixStack stack, IRenderTypeBuffer bufferIn, int packedLightIn, int packedOverlayIn, boolean cull)
-    {
-        if(!hidden)
-        {
-            for(Project.Part part : allParts)
-            {
-                part.showModel = true;
-            }
-
-            for(HatInfo accessory : accessories)
-            {
-                if(!accessory.hidden && !accessory.hideParent.isEmpty())
-                {
-                    for(String s : accessory.hideParent)
-                    {
-                        for(Project.Part part : allParts)
-                        {
-                            if(part.name.equals(s))
-                            {
-                                part.showModel = false;
-                            }
-                        }
-                    }
-                }
-            }
-
-            ResourceLocation textureResourceLocation = getTextureResourceLocation();
-            if(textureResourceLocation != null)
-            {
-                RenderType renderType = cull ? RenderType.getEntityTranslucentCull(textureResourceLocation) : RenderType.getEntityTranslucent(textureResourceLocation);
-                getModel().render(stack, ItemRenderer.getEntityGlintVertexBuilder(bufferIn, renderType, false, enchanted), packedLightIn, packedOverlayIn, colouriser[0], colouriser[1], colouriser[2], colouriser[3]);
-            }
-
-            for(HatInfo accessory : accessories)
-            {
-                accessory.render(stack, bufferIn, packedLightIn, packedOverlayIn, cull);
-            }
-        }
-    }
-
-    @OnlyIn(Dist.CLIENT)
-    public ResourceLocation getTextureResourceLocation()
-    {
-        byte[] textureBytes = project.getTextureBytes();
-
-        if(textureBytes != null)
-        {
-            //Don't tell anyone how much memory I'm eating and I won't tell anyone I'm a bad boy
-            String key = hsbiser[0] + "H" + hsbiser[1] + "S" + hsbiser[2] + "B";
-            NativeImageTexture nit = hsbToImage.computeIfAbsent(key, k -> {
-
-                try(NativeImage image = NativeImage.read(new ByteArrayInputStream(textureBytes)))
-                {
-                    if(!(hsbiser[0] == 1F && hsbiser[1] == 1F && hsbiser[2] == 1F))
-                    {
-                        for(int x = 0; x < image.getWidth(); x++)
-                        {
-                            for(int y = 0; y < image.getHeight(); y++)
-                            {
-                                int clr = image.getPixelRGBA(x, y); //Actually ARGB
-                                if((clr >> 24 & 0xff) > 0) //not invisible
-                                {
-                                    float[] hsb = Color.RGBtoHSB(clr >> 16 & 0xff, clr >> 8 & 0xff, clr & 0xff, null);
-                                    hsb[0] += (1F - hsbiser[0]);
-                                    for(int i = 1; i < hsbiser.length; i++)
-                                    {
-                                        hsb[i] *= hsbiser[i];
-                                    }
-                                    image.setPixelRGBA(x, y, ((clr >> 24 & 0xff) << 24) | (Color.HSBtoRGB(hsb[0], hsb[1], hsb[2]) & 0xffffff));
-                                }
-                            }
-                        }
-                    }
-
-                    NativeImageTexture nativeImage = new NativeImageTexture(image);
-
-                    Minecraft.getInstance().getTextureManager().loadTexture(nativeImage.getResourceLocation(), nativeImage);
-
-                    return nativeImage;
-                }
-                catch(IOException e)
-                {
-                    iChunUtil.LOGGER.error("Failed to read NativeImage for project: " + name);
-                    e.printStackTrace();
-                }
-                return null;
-            });
-            return nit != null ? nit.getResourceLocation() : null;
-        }
-        return null;
     }
 
     private void findMeta()
@@ -276,11 +122,18 @@ public class HatInfo
             }
             else if(note.startsWith("hats-contributor-uuid:"))
             {
-                contributorUUID = UUID.fromString(note.substring("hats-contributor-uuid:".length()).trim());
+                try
+                {
+                    contributorUUID = UUID.fromString(note.substring("hats-contributor-uuid:".length()).trim());
+                }
+                catch(IllegalArgumentException e)
+                {
+                    Hats.LOGGER.error("Invalid contributor UUID of {}", name);
+                }
             }
             else if(note.startsWith("hats-contributor-mini-me:"))
             {
-                if(contributorUUID == null) contributorUUID = EntityHelper.UUID_EXAMPLE;
+                if(contributorUUID == null) contributorUUID = MINI_ME_UUID;
             }
             else if(note.startsWith("hats-accessory:"))
             {
@@ -458,14 +311,13 @@ public class HatInfo
         {
             double accChance = Hats.configServer.rarityIndividual.get(accessory.getRarity().ordinal()); //calling getRarity sets the accessory's rarity.
 
-            HatHandler.RAND.setSeed(Math.abs((Hats.configServer.randSeed + ent.getUniqueID() + accessory.getFullName()).hashCode()) * 53579997854L); //Chat contributed random
-            HeadInfo<?> info = HeadHandler.getHelper(ent.getClass());
-            if(info != null && info.isBoss)
+            Random rand = new Random(Math.abs((Hats.configServer.randSeed + ent.getUUID() + accessory.getFullName()).hashCode()) * 53579997854L); //Chat contributed random
+            if(MobHeads.get(ent.getType()).boss())
             {
                 accChance += Hats.configServer.bossRarityBonus;
             }
 
-            if(HatHandler.RAND.nextDouble() < accChance) //spawn the accessory
+            if(rand.nextDouble() < accChance) //spawn the accessory
             {
                 spawningAccessories.add(accessory);
                 if(!accessory.accessoryLayer.isEmpty()) //look for conflicts for accessories  that already got to spawn
@@ -483,9 +335,10 @@ public class HatInfo
 
         for(ArrayList<HatInfo> conflictAccessories : conflicts.values())
         {
+            Random rand = new Random(Math.abs((Hats.configServer.randSeed + ent.getUUID() + getFullName()).hashCode()) * 53579997854L);
             while(conflictAccessories.size() > 1)
             {
-                HatInfo acc = conflictAccessories.get(ent.getRNG().nextInt(conflictAccessories.size()));// YOU LOST THE COIN TOSS
+                HatInfo acc = conflictAccessories.get(rand.nextInt(conflictAccessories.size()));// YOU LOST THE COIN TOSS
                 spawningAccessories.remove(acc);
                 conflictAccessories.remove(acc);
             }
@@ -501,79 +354,12 @@ public class HatInfo
         }
     }
 
-    @OnlyIn(Dist.CLIENT)
-    public void assignAccessoriesToPartClient(HatsSavedData.HatPart hatPart, LivingEntity ent) //simplified version for clients on servers without Hats.
+    /**
+     * The hat's extents in pixels, with everything that shows on the given part: x min, x max, y min, y max, z min, z max
+     */
+    public float[] getDimensions(HatsSavedData.HatPart hatPart)
     {
-        ArrayList<HatInfo> spawningAccessories = new ArrayList<>();
-        HashMap<String, ArrayList<HatInfo>> conflicts = new HashMap<>();
-        HatHandler.RAND.setSeed(Math.abs((Minecraft.getInstance().getSession().getUsername() + ent.getUniqueID()).hashCode()) * 53579997854L); //Chat contributed random
-        for(HatInfo accessory : accessories)
-        {
-            if(HatHandler.RAND.nextBoolean()) //spawn the accessory
-            {
-                spawningAccessories.add(accessory);
-                if(!accessory.accessoryLayer.isEmpty()) //look for conflicts for accessories that already got to spawn
-                {
-                    for(String layer : accessory.accessoryLayer)
-                    {
-                        conflicts.computeIfAbsent(layer, k -> new ArrayList<>()).add(accessory);
-                    }
-                }
-            }
-        }
-
-        //if there are no conflicts, remove
-        conflicts.entrySet().removeIf(entry -> entry.getValue().size() <= 1);
-
-        for(ArrayList<HatInfo> conflictAccessories : conflicts.values())
-        {
-            while(conflictAccessories.size() > 1)
-            {
-                HatInfo acc = conflictAccessories.get(ent.getRNG().nextInt(conflictAccessories.size()));// YOU LOST THE COIN TOSS
-                spawningAccessories.remove(acc);
-                conflictAccessories.remove(acc);
-            }
-        }
-
-        for(HatInfo accessory : spawningAccessories)
-        {
-            HatsSavedData.HatPart accToSpawn = new HatsSavedData.HatPart(accessory.name);
-            accToSpawn.isShowing = true;
-            hatPart.hatParts.add(accToSpawn);
-
-            accessory.assignAccessoriesToPartClient(accToSpawn, ent);
-        }
-    }
-
-    public void matchPart(HatsSavedData.HatPart part)
-    {
-        for(HatInfo accessory : accessories)
-        {
-            accessory.hidden = true;
-            for(HatsSavedData.HatPart hatPart : part.hatParts)
-            {
-                if(hatPart.name.equals(accessory.name))
-                {
-                    accessory.matchPart(hatPart);
-                }
-            }
-        }
-
-        hidden = part.count < 0 || !part.isShowing;
-        for(int i = 0; i < part.colouriser.length; i++)
-        {
-            colouriser[i] = 1F - part.colouriser[i];
-        }
-        for(int i = 0; i < part.hsbiser.length; i++)
-        {
-            hsbiser[i] = 1F - part.hsbiser[i];
-        }
-        enchanted = part.enchanted;
-    }
-
-    public float[] getDimensions() //gets y min + y-max + width
-    {
-        if(hidden)
+        if(!isVisible(hatPart))
         {
             return new float[] { 0F, 0F, 0F, 0F, 0F, 0F };
         }
@@ -589,7 +375,7 @@ public class HatInfo
 
         for(Project.Part part : allParts)
         {
-            for(Project.Part.Box box : part.boxes)
+            for(Project.Box box : part.boxes)
             {
                 if(part.rotPX + box.posX < x1) //lowest point
                 {
@@ -623,7 +409,13 @@ public class HatInfo
 
         for(HatInfo accessory : accessories)
         {
-            float[] accDims = accessory.getDimensions();
+            HatsSavedData.HatPart accPart = findVisible(accessory, hatPart);
+            if(accPart == null)
+            {
+                continue;
+            }
+
+            float[] accDims = accessory.getDimensions(accPart);
 
             for(int i = 0; i < accDims.length; i++)
             {
@@ -645,5 +437,33 @@ public class HatInfo
         }
 
         return dims;
+    }
+
+    public static boolean isVisible(HatsSavedData.HatPart hatPart)
+    {
+        return hatPart.count >= 0 && hatPart.isShowing;
+    }
+
+    public static HatsSavedData.@Nullable HatPart findVisible(HatInfo accessory, HatsSavedData.HatPart parent) //null if the parent doesn't show this accessory
+    {
+        for(HatsSavedData.HatPart hatPart : parent.hatParts)
+        {
+            if(hatPart.name.equals(accessory.name) && isVisible(hatPart))
+            {
+                return hatPart;
+            }
+        }
+        return null;
+    }
+
+    public void resetRarity()
+    {
+        rarity = null;
+        worth = forcedWorth;
+
+        for(HatInfo accessory : accessories)
+        {
+            accessory.resetRarity();
+        }
     }
 }

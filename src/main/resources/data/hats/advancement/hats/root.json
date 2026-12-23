@@ -1,0 +1,31 @@
+{
+  "display": {
+    "icon": {
+      "id": "hats:hat_launcher",
+      "components": {
+        "minecraft:item_model": "hats:advancement/hat"
+      }
+    },
+    "title": {
+      "translate": "hats.advancement.root.title"
+    },
+    "description": {
+      "translate": "hats.advancement.root.description"
+    },
+    "frame": "task",
+    "show_toast": false,
+    "announce_to_chat": false,
+    "hidden": false,
+    "background": "minecraft:block/basalt_side"
+  },
+  "criteria": {
+    "killed_something": {
+      "trigger": "minecraft:player_killed_entity"
+    }
+  },
+  "requirements": [
+    [
+      "killed_something"
+    ]
+  ]
+}

@@ -1,16 +1,26 @@
 Hats Mod Source Repo
 ====================
 
+This is the Fabric version of Hats, for Minecraft 26.2. It needs [Fabric Loader](https://fabricmc.net/use/) and [Fabric API](https://modrinth.com/mod/fabric-api), and nothing else (iChunUtil is no longer required).
+
+The mod works when it's only on the client too, but then nobody else sees the hats and there's nothing to unlock.
+
+
 ## Building the Mod
 
-Publish iChunUtil to local Maven repo. Rip out it's `accesstransformer.cfg` and put it in `/src/api/resource/META-INF/` (follow the file path in `build.gradle`)
+You need JDK 25. Run `./gradlew build`, the mod ends up in `build/libs/`.
+
+
+## Configuration
+
+The options are in `config/hats/server.json` and `config/hats/client.json`, which are created when the game first starts. Servers send their config to the players.
 
 
 ## Making a Hat
 
-You will need to use Tabula. Hats adds a new button in the Toolbar for Hats, you can Make a New Hat (Hold SHIFT when in the Open Hat window) or browse hats from the hats folder there. You will see a ghost template of a Steve head. Build your hat around that.
+You will need to use Tabula, on a version of Minecraft that has it. Start with a copy of [HatTemplate.tbl](src/main/resources/HatTemplate.tbl), and build your hat around that.
 
-When you are done, take the save file from `/mods/tabula/saves/` and move it to `/mods/hats/`. You can restart the game or reload the hats in-game to load it up.
+When you are done, move the save file to `/mods/hats/`. You can restart the game or reload the hats in-game to load it up.
 
 Hats also supports additional metadata (In Tabula: Edit Project -> Edit Metadata):
 
@@ -32,10 +42,29 @@ Separate the Meta Tag and the value with a `:`. Example: `hats-rarity:uncommon`,
 
 ## Supporting Mod Mobs
 
-You will also need Tabula. If you are able to, open the mod mob model from the `Import From Minecraft` button in the Toolbar. Some mods may not be supported and will not show up, or will be a blank project.
+Hats looks for the head in the model of every living entity, so most mobs from other mods work without any help. If the hat is in the wrong place, you can correct it in `config/hats/heads.json`. It's read when the game starts, and servers send theirs to the players:
 
-Click on the Head model piece and click on the `Export Project` button and click `Head Info JSON`. Adjust the values to get the Googly Eyes and the Half Slab to appear properly. Generally the Googly Eyes are meant to cover/overlap the eyes, and the half slab should cover the widest part of the head, from the center.
+```json
+{
+  "examplemod:two_headed_pig": {
+    "heads": [
+      { "part": "left_head", "scale": 1.0 },
+      { "part": "neck/right_head", "offset": [ 0, -8, 0 ], "yaw": 90 }
+    ]
+  },
+  "examplemod:statue": { "disabled": true },
+  "examplemod:pig_king": { "boss": true }
+}
+```
 
-To disable Hats or Googly Eyes support, `Disable Hat Info` or `Disable Eye Info`.
+| Option     | Description |
+| ---------- | ----------- |
+| `disabled` | This mob never gets a hat. |
+| `boss`     | This mob counts as a boss when handing out hats. |
+| `heads`    | Where the hats go. Leave this out to have the head found automatically. |
+| `part`     | The model part the hat is on. Use `/` to go into the children of a part. |
+| `offset`   | Position of the bottom of the hat from the pivot of the part, in pixels. Up is negative. Not used for babies. |
+| `scale`    | Size of the hat. 1 fits a player's head. Not used for babies. |
+| `pitch`, `yaw` | Rotates the hat, in degrees. |
 
-Once exported, you can find the JSON file in `/mods/tabula/export/`.
+Anything you leave out is worked out from the model. The mobs that the mod itself corrects are in [hats_heads.json](src/main/resources/hats_heads.json).

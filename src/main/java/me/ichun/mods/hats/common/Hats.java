@@ -1,242 +1,121 @@
 package me.ichun.mods.hats.common;
 
-import me.ichun.mods.hats.client.config.ConfigClient;
-import me.ichun.mods.hats.client.core.EventHandlerClient;
-import me.ichun.mods.hats.client.entity.EntityDummy;
-import me.ichun.mods.hats.client.module.tabula.HatsTabulaPlugin;
-import me.ichun.mods.hats.client.render.ItemRenderHatLauncher;
-import me.ichun.mods.hats.client.render.RenderHatEntity;
-import me.ichun.mods.hats.common.command.HatInfosArgument;
+import me.ichun.mods.hats.common.advancement.Advancements;
+import me.ichun.mods.hats.common.command.CommandHats;
 import me.ichun.mods.hats.common.config.ConfigServer;
 import me.ichun.mods.hats.common.core.EventHandlerServer;
 import me.ichun.mods.hats.common.entity.EntityHat;
 import me.ichun.mods.hats.common.hats.HatResourceHandler;
-import me.ichun.mods.hats.common.hats.advancement.Advancements;
+import me.ichun.mods.hats.common.head.MobHeads;
 import me.ichun.mods.hats.common.item.ItemHatLauncher;
-import me.ichun.mods.hats.common.packet.*;
-import me.ichun.mods.hats.common.thread.ThreadReadHats;
+import me.ichun.mods.hats.common.network.Payloads;
 import me.ichun.mods.hats.common.world.HatsSavedData;
-import me.ichun.mods.ichunutil.client.item.ItemEffectHandler;
-import me.ichun.mods.ichunutil.client.key.KeyBind;
-import me.ichun.mods.ichunutil.client.model.item.ItemModelRenderer;
-import me.ichun.mods.ichunutil.common.head.HeadHandler;
-import me.ichun.mods.ichunutil.common.network.PacketChannel;
-import net.minecraft.client.renderer.model.ModelResourceLocation;
-import net.minecraft.client.settings.KeyBinding;
-import net.minecraft.client.util.InputMappings;
-import net.minecraft.command.arguments.ArgumentTypes;
-import net.minecraft.entity.EntityClassification;
-import net.minecraft.entity.EntityType;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemGroup;
-import net.minecraft.nbt.INBT;
-import net.minecraft.util.Direction;
-import net.minecraft.util.ResourceLocation;
-import net.minecraft.util.SoundEvent;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.api.distmarker.OnlyIn;
-import net.minecraftforge.client.event.ModelBakeEvent;
-import net.minecraftforge.client.settings.KeyConflictContext;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.common.capabilities.Capability;
-import net.minecraftforge.common.capabilities.CapabilityManager;
-import net.minecraftforge.eventbus.api.IEventBus;
-import net.minecraftforge.fml.*;
-import net.minecraftforge.fml.client.registry.RenderingRegistry;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
-import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
-import net.minecraftforge.fml.event.lifecycle.FMLLoadCompleteEvent;
-import net.minecraftforge.fml.event.lifecycle.InterModEnqueueEvent;
-import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
-import net.minecraftforge.fml.loading.FMLEnvironment;
-import net.minecraftforge.fml.network.FMLNetworkConstants;
-import net.minecraftforge.registries.DeferredRegister;
-import net.minecraftforge.registries.ForgeRegistries;
-import org.apache.commons.lang3.tuple.Pair;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentSyncPredicate;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
+import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+import net.minecraft.core.Registry;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.item.CreativeModeTabs;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.component.CustomData;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.lwjgl.glfw.GLFW;
 
-import javax.annotation.Nullable;
-
-@Mod(Hats.MOD_ID)
-public class Hats
+public class Hats implements ModInitializer
 {
-    public static final String MOD_NAME = "Hats";
     public static final String MOD_ID = "hats";
-    public static final String PROTOCOL = "1"; //Network protocol
+    public static final String MOD_NAME = "Hats";
 
-    public static final Logger LOGGER = LogManager.getLogger();
+    public static final Logger LOGGER = LogManager.getLogger(MOD_NAME);
 
-    public static ConfigClient configClient;
-    public static ConfigServer configServer;
+    public static ConfigServer configServer; //On clients connected to another server, this is the config of that server.
 
-    public static EventHandlerClient eventHandlerClient;
-    public static EventHandlerServer eventHandlerServer;
+    //The hat an entity is wearing, or in the case of our hat entity, the hat itself. Synced to everyone who can see the entity.
+    public static final AttachmentType<HatsSavedData.HatPart> HAT_ATTACHMENT = AttachmentRegistry.create(id("hat"), builder -> builder
+            .persistent(HatsSavedData.HatPart.CODEC)
+            .syncWith(HatsSavedData.HatPart.STREAM_CODEC, AttachmentSyncPredicate.all()));
 
-    public static PacketChannel channel;
+    //The hat set on a hat launcher
+    public static final DataComponentType<CustomData> HAT_COMPONENT = Registry.register(BuiltInRegistries.DATA_COMPONENT_TYPE, id("hat"), DataComponentType.<CustomData>builder()
+            .persistent(CustomData.CODEC)
+            .networkSynchronized(CustomData.STREAM_CODEC)
+            .build());
 
-    private static ThreadReadHats threadReadHats;
-
-    public Hats()
+    @Override
+    public void onInitialize()
     {
-        if(!HatResourceHandler.init())
+        MobHeads.load();
+        if(HatResourceHandler.init())
         {
-            LOGGER.fatal("Error initialising Resource Handler! Terminating init.");
-            return;
+            HatResourceHandler.loadAllHats();
         }
-        configServer = new ConfigServer().init();
+        configServer = ConfigServer.load();
+        configServer.onConfigLoaded();
 
-        IEventBus bus = FMLJavaModLoadingContext.get().getModEventBus();
-
-        EntityTypes.REGISTRY.register(bus);
-        Items.REGISTRY.register(bus);
-        Sounds.REGISTRY.register(bus);
-
-        bus.addListener(this::onCommonSetup);
-        bus.addListener(this::finishLoading);
-
-        MinecraftForge.EVENT_BUS.register(eventHandlerServer = new EventHandlerServer());
-
-        channel = new PacketChannel(new ResourceLocation(MOD_ID, "channel"), PROTOCOL, true, false,
-                PacketPing.class,
-                PacketRequestEntityHatDetails.class,
-                PacketEntityHatDetails.class,
-                PacketRequestHeadInfos.class,
-                PacketHeadInfos.class,
-                PacketNewHatPart.class,
-                PacketUpdateHats.class,
-                PacketHatCustomisation.class,
-                PacketEntityHatEntityDetails.class,
-                PacketRehatify.class,
-                PacketHatLauncherCustomisation.class,
-                PacketHatsList.class,
-                PacketHatsListResponse.class,
-                PacketHatFragment.class,
-                PacketGiveHat.class
-        );
-
-        //Make sure the mod being absent on the other network side does not cause the client to display the server as incompatible
-        ModLoadingContext.get().registerExtensionPoint(ExtensionPoint.DISPLAYTEST, () -> Pair.of(() -> FMLNetworkConstants.IGNORESERVERONLY, (a, b) -> true));
-
-        DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> {
-            configClient = new ConfigClient().init();
-
-            EntityDummy.init(bus); //we use this for the client-based entity for GUI rendering
-
-            bus.addListener(this::onClientSetup);
-            bus.addListener(this::enqueueIMC);
-            bus.addListener(this::onModelBake);
-
-            MinecraftForge.EVENT_BUS.register(eventHandlerClient = new EventHandlerClient());
-
-            ItemEffectHandler.init();
-
-            ModLoadingContext.get().registerExtensionPoint(ExtensionPoint.CONFIGGUIFACTORY, () -> me.ichun.mods.ichunutil.client.core.EventHandlerClient::getConfigGui);
-        });
-
-        threadReadHats = new ThreadReadHats();
-        threadReadHats.start();
+        EntityTypes.init();
+        Items.init();
+        Sounds.init();
+        Advancements.init();
+        Payloads.init();
+        EventHandlerServer.init();
+        CommandHats.init();
     }
 
-    private void onCommonSetup(FMLCommonSetupEvent event)
+    public static Identifier id(String path)
     {
-        //We don't need a proper IStorage / factory: https://github.com/MinecraftForge/MinecraftForge/issues/7622
-        CapabilityManager.INSTANCE.register(HatsSavedData.HatPart.class, new Capability.IStorage<HatsSavedData.HatPart>() {
-            @Nullable
-            @Override
-            public INBT writeNBT(Capability<HatsSavedData.HatPart> capability, HatsSavedData.HatPart instance, Direction side)
-            {
-                return null;
-            }
-
-            @Override
-            public void readNBT(Capability<HatsSavedData.HatPart> capability, HatsSavedData.HatPart instance, Direction side, INBT nbt)
-            {
-
-            }
-        }, () -> null);
-
-        Advancements.CriteriaTriggers.init();
-
-        ArgumentTypes.register("hats:hat", HatInfosArgument.class, new HatInfosArgument.Serializer());
-    }
-
-    @OnlyIn(Dist.CLIENT)
-    private void onClientSetup(FMLClientSetupEvent event)
-    {
-        Hats.eventHandlerClient.keyBindHats = new KeyBind(new KeyBinding("hats.key.hatsMenu", KeyConflictContext.IN_GAME, InputMappings.Type.KEYSYM.getOrMakeInput(GLFW.GLFW_KEY_H), "key.categories.ui"), keyBind -> eventHandlerClient.openHatsMenu(), null);
-
-        RenderingRegistry.registerEntityRenderingHandler(EntityTypes.HAT.get(), new RenderHatEntity.RenderFactory());
-    }
-
-    @OnlyIn(Dist.CLIENT)
-    private void enqueueIMC(final InterModEnqueueEvent event)
-    {
-        InterModComms.sendTo("tabula", "plugin", HatsTabulaPlugin::new);
-    }
-
-    private void finishLoading(FMLLoadCompleteEvent event)
-    {
-        //Thanks ichttt
-        if(threadReadHats.latch.getCount() > 0)
-        {
-            Hats.LOGGER.info("Waiting for file reader thread to finish");
-            try
-            {
-                threadReadHats.latch.await();
-            }
-            catch(InterruptedException e)
-            {
-                Hats.LOGGER.error("Got interrupted while waiting for FileReaderThread to finish");
-                e.printStackTrace();
-            }
-        }
-        threadReadHats = null; //enjoy this thread, GC.
-
-
-        HeadHandler.init(); //initialise our head trackers
-
-        if(FMLEnvironment.dist.isClient())
-        {
-            eventHandlerClient.addLayers(); //Let's add the layers
-        }
-    }
-
-    @OnlyIn(Dist.CLIENT)
-    private void onModelBake(ModelBakeEvent event)
-    {
-        event.getModelRegistry().put(new ModelResourceLocation("hats:hat_launcher", "inventory"), new ItemModelRenderer(ItemRenderHatLauncher.INSTANCE));
+        return Identifier.fromNamespaceAndPath(MOD_ID, path);
     }
 
     public static class EntityTypes
     {
-        private static final DeferredRegister<EntityType<?>> REGISTRY = DeferredRegister.create(ForgeRegistries.ENTITIES, MOD_ID);
+        private static final ResourceKey<EntityType<?>> HAT_KEY = ResourceKey.create(Registries.ENTITY_TYPE, id("hat"));
 
-        public static final RegistryObject<EntityType<EntityHat>> HAT = REGISTRY.register("hat", () -> EntityType.Builder.create(EntityHat::new, EntityClassification.MISC)
-                .size(0.1F, 0.1F)
-                .setTrackingRange(64)
-                .setUpdateInterval(20)
-                .setShouldReceiveVelocityUpdates(true)
-                .build("an entity from " + MOD_NAME + ". Ignore this.")
-        );
+        public static final EntityType<EntityHat> HAT = Registry.register(BuiltInRegistries.ENTITY_TYPE, HAT_KEY, EntityType.Builder.<EntityHat>of(EntityHat::new, MobCategory.MISC)
+                .sized(0.1F, 0.1F)
+                .clientTrackingRange(4)
+                .updateInterval(20)
+                .noLootTable()
+                .build(HAT_KEY));
+
+        private static void init(){} //classload
     }
-
 
     public static class Items
     {
-        private static final DeferredRegister<Item> REGISTRY = DeferredRegister.create(ForgeRegistries.ITEMS, MOD_ID);
+        private static final ResourceKey<Item> HAT_LAUNCHER_KEY = ResourceKey.create(Registries.ITEM, id("hat_launcher"));
 
-        public static final RegistryObject<ItemHatLauncher> HAT_LAUNCHER = REGISTRY.register("hat_launcher", () -> new ItemHatLauncher(new Item.Properties().maxStackSize(1).group(ItemGroup.TOOLS)));
+        public static final ItemHatLauncher HAT_LAUNCHER = Registry.register(BuiltInRegistries.ITEM, HAT_LAUNCHER_KEY, new ItemHatLauncher(new Item.Properties()
+                .setId(HAT_LAUNCHER_KEY)
+                .stacksTo(1)
+                .enchantable(22) //Stolen from gold
+                .component(HAT_COMPONENT, ItemHatLauncher.RANDOM_HAT)));
+
+        private static void init()
+        {
+            CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.TOOLS_AND_UTILITIES).register(output -> output.accept(HAT_LAUNCHER));
+        }
     }
 
     public static class Sounds
     {
-        private static final DeferredRegister<SoundEvent> REGISTRY = DeferredRegister.create(ForgeRegistries.SOUND_EVENTS, MOD_ID); //.setRegistryName(new ResourceLocation("torched", "rpt") ??
+        public static final SoundEvent POOF = register("poof");
+        public static final SoundEvent TUBE = register("tube");
+        public static final SoundEvent BONK = register("bonk");
 
-        public static final RegistryObject<SoundEvent> POOF = REGISTRY.register("poof", () -> new SoundEvent(new ResourceLocation("hats", "poof")));
-        public static final RegistryObject<SoundEvent> TUBE = REGISTRY.register("tube", () -> new SoundEvent(new ResourceLocation("hats", "tube")));
-        public static final RegistryObject<SoundEvent> BONK = REGISTRY.register("bonk", () -> new SoundEvent(new ResourceLocation("hats", "bonk")));
+        private static SoundEvent register(String name)
+        {
+            return Registry.register(BuiltInRegistries.SOUND_EVENT, id(name), SoundEvent.createVariableRangeEvent(id(name)));
+        }
+
+        private static void init(){} //classload
     }
 }

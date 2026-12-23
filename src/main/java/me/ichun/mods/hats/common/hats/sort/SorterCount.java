@@ -2,13 +2,12 @@ package me.ichun.mods.hats.common.hats.sort;
 
 import me.ichun.mods.hats.common.world.HatsSavedData;
 
-import javax.annotation.Nonnull;
 import java.util.*;
 
 public class SorterCount extends HatSorter
 {
     @Override
-    @Nonnull
+    
     public String type()
     {
         return "sorterCount";

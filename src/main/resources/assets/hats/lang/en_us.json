@@ -68,6 +68,7 @@
   "config.hats.prop.hatLauncherDoesNotRemoveHatFromInventory.name": "Hat Launcher Does Not Remove Hat From Inventory",
   "config.hats.prop.hatLauncherDoesNotRemoveHatFromInventory.desc": "Disabling this knocks your hat off as if you were another mob, and also removes your worn hat from your inventory. Only applies when the player is using a Hat Inventory",
 
+  "commands.hats.unknownHat": "Unknown hat: %s",
   "commands.hats.setHat.success": "Successfully rehatified %s entities.",
   "commands.hats.getHat.value": "Hat NBT Data (Click to Copy): ",
   "commands.hats.getHat.fail": "That entity does not have a hat.",

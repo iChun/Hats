@@ -1,0 +1,34 @@
+{
+  "parent": "hats:hats/acc_unlocked_1",
+  "display": {
+    "icon": {
+      "id": "hats:hat_launcher",
+      "components": {
+        "minecraft:item_model": "hats:advancement/three_feathers_one_hat"
+      }
+    },
+    "title": {
+      "translate": "hats.advancement.hatWithThreeOrMoreAccessories.title"
+    },
+    "description": {
+      "translate": "hats.advancement.hatWithThreeOrMoreAccessories.description"
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": true
+  },
+  "rewards": {
+    "experience": 50
+  },
+  "criteria": {
+    "code_trigger": {
+      "trigger": "hats:hat_with_three_or_more_accessories"
+    }
+  },
+  "requirements": [
+    [
+      "code_trigger"
+    ]
+  ]
+}

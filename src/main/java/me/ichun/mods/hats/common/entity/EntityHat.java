@@ -1,55 +1,56 @@
 package me.ichun.mods.hats.common.entity;
 
 import me.ichun.mods.hats.common.Hats;
+import me.ichun.mods.hats.common.advancement.Advancements;
 import me.ichun.mods.hats.common.hats.HatHandler;
 import me.ichun.mods.hats.common.hats.HatInfo;
 import me.ichun.mods.hats.common.hats.HatResourceHandler;
-import me.ichun.mods.hats.common.hats.advancement.Advancements;
-import me.ichun.mods.hats.common.packet.PacketEntityHatDetails;
-import me.ichun.mods.hats.common.packet.PacketEntityHatEntityDetails;
-import me.ichun.mods.hats.common.packet.PacketRehatify;
+import me.ichun.mods.hats.common.network.Payloads;
 import me.ichun.mods.hats.common.world.HatsSavedData;
-import me.ichun.mods.ichunutil.common.entity.util.EntityHelper;
-import net.minecraft.entity.*;
-import net.minecraft.entity.passive.PigEntity;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.entity.player.ServerPlayerEntity;
-import net.minecraft.entity.projectile.ProjectileHelper;
-import net.minecraft.nbt.CompoundNBT;
-import net.minecraft.network.IPacket;
-import net.minecraft.network.play.server.SEntityVelocityPacket;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.util.SoundCategory;
-import net.minecraft.util.math.EntityRayTraceResult;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.util.math.vector.Vector3d;
-import net.minecraft.world.World;
-import net.minecraft.world.server.ServerChunkProvider;
-import net.minecraft.world.server.ServerWorld;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.api.distmarker.OnlyIn;
-import net.minecraftforge.fml.network.NetworkHooks;
-import net.minecraftforge.fml.network.PacketDistributor;
+import net.minecraft.util.Mth;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityDimensions;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.MoverType;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.animal.pig.Pig;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
 
-import javax.annotation.Nonnull;
-import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
 
 public class EntityHat extends Entity
 {
-    public @Nonnull HatsSavedData.HatPart hatPart;
-    public UUID lastInteractedEntity;
-    public boolean leftEntity;
-    public int age = 0;
+    private static final EntityDimensions NO_HAT_SIZE = EntityDimensions.fixed(0.1F, 0.1F);
 
-    public EntitySize hatSize = EntitySize.fixed(0.1F, 0.1F);
+    private EntityDimensions hatSize = NO_HAT_SIZE;
     public float[] hatDims = new float[] { 0F, 0F, 0F, 0F, 0F, 0F };
 
-    public int knockback = 0;
-    public boolean wasCollided = false;
-    public boolean isRogue = false;
+    private @Nullable UUID lastInteractedEntity;
+    private boolean leftEntity;
+    private int age;
+    private int knockback;
+    private boolean isRogue; //the hat came off another entity after being launched
 
+    //client side rotation, purely visual
     public float lastRotX;
     public float lastRotY;
 
@@ -59,25 +60,64 @@ public class EntityHat extends Entity
     public float rotFactorX;
     public float rotFactorY;
 
-    public EntityHat(EntityType<?> type, World world)
+    public EntityHat(EntityType<? extends EntityHat> type, Level level)
     {
-        super(type, world);
-        hatPart = new HatsSavedData.HatPart(); //uninitialised
+        super(type, level);
 
-        rotFactorX = (rand.nextFloat() * 2F - 1F) * 45F;
-        rotFactorY = (rand.nextFloat() * 2F - 1F) * 45F;
+        rotFactorX = (random.nextFloat() * 2F - 1F) * 45F;
+        rotFactorY = (random.nextFloat() * 2F - 1F) * 45F;
+
+        onAttachedSet(Hats.HAT_ATTACHMENT).register((oldPart, newPart) -> calculateNewHatSize());
+    }
+
+    /**
+     * Pops the hat off the entity, the entity won't have a hat after.
+     */
+    public static void takeHatFrom(LivingEntity target)
+    {
+        EntityHat hat = new EntityHat(Hats.EntityTypes.HAT, target.level()).setHatPart(HatHandler.getHatPart(target)).setLastInteracted(target);
+        hat.moveToHead(target, target.getX(), target.getZ());
+        hat.setDeltaMovement(popMotion(target));
+        target.level().addFreshEntity(hat);
+
+        HatHandler.setHatPart(target, new HatsSavedData.HatPart());
+        Payloads.sendRehatify(target);
+    }
+
+    private static Vec3 popMotion(Entity entity)
+    {
+        return new Vec3(entity.getRandom().nextGaussian() * 0.2F, 0.2F + entity.getRandom().nextFloat() * 0.2F, entity.getRandom().nextGaussian() * 0.2F);
+    }
+
+    public static void playSound(Entity entity, SoundEvent sound, SoundSource source, float volume, float pitch)
+    {
+        entity.level().playSound(null, entity.getX(), entity.getEyeY(), entity.getZ(), sound, source, volume, pitch + (entity.getRandom().nextFloat() * 2F - 1F) * 0.075F);
+    }
+
+    public void moveToHead(LivingEntity living, double x, double z)
+    {
+        snapTo(x, living.getEyeY() - ((hatDims[1] - hatDims[0]) / 32F) / 1.8F, z, living.getYRot(), living.getXRot());
     }
 
     public EntityHat setHatPart(HatsSavedData.HatPart part)
     {
-        hatPart = part;
-        calculateNewHatSize();
+        HatHandler.setHatPart(this, part);
         return this;
+    }
+
+    public HatsSavedData.HatPart getHatPart()
+    {
+        return HatHandler.getHatPart(this);
+    }
+
+    public int getAge()
+    {
+        return age;
     }
 
     public EntityHat setLastInteracted(LivingEntity living)
     {
-        lastInteractedEntity = living.getUniqueID();
+        lastInteractedEntity = living.getUUID();
         leftEntity = false;
         age = 0;
         return this;
@@ -90,40 +130,36 @@ public class EntityHat extends Entity
 
     public void calculateNewHatSize()
     {
-        HatInfo info = HatResourceHandler.getInfoAndSetToPart(hatPart);
+        HatsSavedData.HatPart part = getHatPart();
+        HatInfo info = HatResourceHandler.getInfo(part);
         if(info != null)
         {
-            hatDims = info.getDimensions();
-            hatSize = EntitySize.fixed(Math.max(Math.abs(hatDims[1] - hatDims[0]), Math.abs(hatDims[5] - hatDims[4])) / 16F, Math.abs(hatDims[3] - hatDims[2]) / 16F); //y2 - y1;
+            hatDims = info.getDimensions(part);
+            hatSize = EntityDimensions.fixed(Math.max(Math.abs(hatDims[1] - hatDims[0]), Math.abs(hatDims[5] - hatDims[4])) / 16F, Math.abs(hatDims[3] - hatDims[2]) / 16F);
         }
         else
         {
-            hatSize = EntitySize.fixed(0F, 0F); // no hat info... set size to 0
+            hatSize = NO_HAT_SIZE;
         }
-        recalculateSize();
+        refreshDimensions();
     }
 
-    public void setThrowableHeading(double motionX, double motionY, double motionZ, float magnitude, float recoil)
+    public void shoot(Entity shooter, float magnitude, float inaccuracy)
     {
-        float var9 = MathHelper.sqrt(motionX * motionX + motionY * motionY + motionZ * motionZ);
-        motionX /= var9;
-        motionY /= var9;
-        motionZ /= var9;
-        motionX += this.rand.nextGaussian() * 0.0075D * (double)recoil;
-        motionY += this.rand.nextGaussian() * 0.0075D * (double)recoil;
-        motionZ += this.rand.nextGaussian() * 0.0075D * (double)recoil;
-        motionX *= magnitude;
-        motionY *= magnitude;
-        motionZ *= magnitude;
-        setMotion(motionX, motionY, motionZ);
-        float var10 = MathHelper.sqrt(motionX * motionX + motionZ * motionZ);
-        this.prevRotationYaw = this.rotationYaw = (float)(Math.atan2(motionX, motionZ) * 180.0D / Math.PI);
-        this.prevRotationPitch = this.rotationPitch = (float)(Math.atan2(motionY, var10) * 180.0D / Math.PI);
+        Vec3 motion = shooter.getLookAngle()
+                .add(random.nextGaussian() * 0.0075D * inaccuracy, random.nextGaussian() * 0.0075D * inaccuracy, random.nextGaussian() * 0.0075D * inaccuracy)
+                .scale(magnitude);
+        setDeltaMovement(motion);
+        setYRot((float)(Mth.atan2(motion.x, motion.z) * Mth.RAD_TO_DEG));
+        setXRot((float)(Mth.atan2(motion.y, motion.horizontalDistance()) * Mth.RAD_TO_DEG));
+        yRotO = getYRot();
+        xRotO = getXRot();
     }
 
     @Override
-    public EntitySize getSize(Pose poseIn) {
-        return hatSize;
+    public EntityDimensions getDimensions(Pose pose)
+    {
+        return hatSize != null ? hatSize : NO_HAT_SIZE; //called by the super constructor
     }
 
     @Override
@@ -131,265 +167,231 @@ public class EntityHat extends Entity
     {
         super.tick();
 
-        if(removed) //Caps are invalidated, we're gonna crash!
+        if(isRemoved())
         {
             return;
         }
 
         age++;
-        if(age > Hats.configServer.hatEntityLifespan && !world.isRemote)
+        if(age > Hats.configServer.hatEntityLifespan && !level().isClientSide())
         {
-            setDead();
+            discard();
             return;
         }
 
-        if(ticksExisted == 1)
-        {
-            calculateNewHatSize();
-        }
-
         //Remember the prevs
-        prevPosX = getPosX();
-        prevPosY = getPosY();
-        prevPosZ = getPosZ();
+        xo = getX();
+        yo = getY();
+        zo = getZ();
 
         lastRotX = rotX;
         lastRotY = rotY;
 
-        wasCollided = collidedHorizontally || collidedVertically;
+        boolean wasCollided = horizontalCollision || verticalCollision;
 
         //taken from ItemEntity
-        float f = this.getEyeHeight();
-        if (this.isInWater() && this.func_233571_b_(FluidTags.WATER) > (double)f) {
-            this.applyFloatMotion();
-        } else if (this.isInLava() && this.func_233571_b_(FluidTags.LAVA) > (double)f) {
-            this.applyLavaMotion();
+        if(isInWater() && getFluidHeight(FluidTags.WATER) > getEyeHeight())
+        {
+            applyFloatMotion(0.99F);
+        }
+        else if(isInLava() && getFluidHeight(FluidTags.LAVA) > getEyeHeight())
+        {
+            applyFloatMotion(0.95F);
         }
 
-        Vector3d posEye = getPositionVec().add(0F, getEyeHeight(), 0F);
-        if(!world.isRemote)
+        if(level() instanceof ServerLevel level)
         {
-            //Check to see if the origin entity is still colliding with us
-            List<Entity> list = world.getEntitiesInAABBexcluding(this, getBoundingBox(), e -> e instanceof LivingEntity && !e.isSpectator());
-            if(!leftEntity)
+            LivingEntity hit = findEntityToHat(level);
+            if(hit != null && !putHatOn(level, hit))
             {
-                leftEntity = true;
-                for(Entity entity : list)
-                {
-                    if(entity.getUniqueID().equals(lastInteractedEntity))
-                    {
-                        leftEntity = false;
-                    }
-                }
-            }
-
-            //Check for other colliding entities that we can use
-            LivingEntity collidedEnt = null;
-            for(Entity entity1 : list)
-            {
-                if(canPutOnHat(entity1))
-                {
-                    collidedEnt = (LivingEntity)entity1;
-                    break;
-                }
-            }
-
-            //No colliding entities, ray trace our motion
-            if(collidedEnt == null)
-            {
-                EntityRayTraceResult entResult = ProjectileHelper.rayTraceEntities(this.world, this, posEye, posEye.add(getMotion()), this.getBoundingBox().expand(this.getMotion()).grow(1.0D), this::canPutOnHat);
-                if(entResult != null)
-                {
-                    collidedEnt = (LivingEntity)entResult.getEntity();
-                }
-            }
-
-            //we found one!
-            if(collidedEnt != null)
-            {
-                if(isBurning())
-                {
-                    collidedEnt.setFire(100);
-                }
-
-                if(knockback > 0)
-                {
-                    Vector3d vector3d = this.getMotion().mul(1.0D, 0.0D, 1.0D).normalize().scale((double)knockback * 0.6D);
-                    if (vector3d.lengthSquared() > 0.0D) {
-                        collidedEnt.addVelocity(vector3d.x, knockback * 0.2D, vector3d.z);
-
-                        knockback = 0;
-
-                        ((ServerChunkProvider)getEntityWorld().getChunkProvider()).sendToAllTracking(collidedEnt, new SEntityVelocityPacket(collidedEnt));
-                    }
-                }
-
-                Entity shooter = ((ServerWorld)world).getEntityByUuid(lastInteractedEntity);
-                if(shooter instanceof ServerPlayerEntity)
-                {
-                    Advancements.CriteriaTriggers.CHANGE_MOB_HAT.trigger((ServerPlayerEntity)shooter);
-
-                    if(collidedEnt instanceof PigEntity && "iChun".equals(collidedEnt.getName().getUnformattedComponentText()))
-                    {
-                        Advancements.CriteriaTriggers.PIG_CHUN_HAT.trigger((ServerPlayerEntity)shooter);
-                    }
-                }
-
-                LivingEntity collidedEntFinal = collidedEnt;
-                HatsSavedData.HatPart hatPart = HatHandler.getHatPart(collidedEnt); // get the hat the player is currently wearing
-                HatsSavedData.HatPart oriHat = hatPart.createCopy();
-
-                //set the hat the entity is currently wearing
-                hatPart.copy(this.hatPart);
-                HashMap<Integer, HatsSavedData.HatPart> entIdToHat = new HashMap<>();
-                entIdToHat.put(collidedEnt.getEntityId(), hatPart);
-
-                if(!(hatPart.name.isEmpty() && oriHat.name.isEmpty()))
-                {
-                    Hats.channel.sendTo(new PacketRehatify(collidedEnt.getEntityId()), PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> collidedEntFinal));
-                }
-
-                Hats.channel.sendTo(new PacketEntityHatDetails(entIdToHat), PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> collidedEntFinal));
-
-                if(collidedEnt instanceof ServerPlayerEntity)
-                {
-                    ServerPlayerEntity player = (ServerPlayerEntity)collidedEnt;
-                    if(HatHandler.useInventory(player))
-                    {
-                        //Add the new hat to our inventory
-                        HatHandler.addHat(player, this.hatPart);
-
-                        //Remove old hat from inventory
-                        if(Hats.configServer.hatLauncherDoesNotRemoveHatFromInventory)
-                        {
-                            oriHat = new HatsSavedData.HatPart(); //prevents from taking over the ori hat
-                        }
-                        else
-                        {
-                            HatHandler.removeOneFromInventory(player, oriHat); //remove one hat from the inventory and update inventory
-                        }
-                    }
-
-                    if(isRogue)
-                    {
-                        Advancements.CriteriaTriggers.ROGUE_HAT.trigger(player);
-                    }
-                }
-
-                if(!oriHat.name.isEmpty() && oriHat.count > 0)
-                {
-                    setLastInteracted(collidedEnt);
-                    isRogue = true;
-
-                    this.hatPart.copy(oriHat);
-                    Hats.channel.sendTo(new PacketEntityHatEntityDetails(this.getEntityId(), this.hatPart.write(new CompoundNBT())), PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> this));
-
-                    setMotion(new Vector3d(rand.nextGaussian() * 0.2F, 0.2F + rand.nextFloat() * 0.2F, rand.nextGaussian() * 0.2F));
-
-                    ((ServerChunkProvider)getEntityWorld().getChunkProvider()).sendToAllTracking(this, new SEntityVelocityPacket(this));
-                }
-                else
-                {
-                    setDead();
-                    return;
-                }
+                discard();
+                return;
             }
         }
 
         //Move entity
-        this.move(MoverType.SELF, getMotion());
+        move(MoverType.SELF, getDeltaMovement());
 
-        if(!wasCollided && (collidedHorizontally || collidedVertically) && !(hatPart.name.isEmpty()))
+        if(!wasCollided && (horizontalCollision || verticalCollision) && !getHatPart().name.isEmpty())
         {
-            if(!world.isRemote)
+            if(!level().isClientSide())
             {
-                EntityHelper.playSound(this, Hats.Sounds.BONK.get(), SoundCategory.AMBIENT, 0.5F, 0.85F + (rand.nextFloat() * 2F - 1F) * 0.075F);
+                playSound(this, Hats.Sounds.BONK, SoundSource.AMBIENT, 0.5F, 0.85F);
                 isRogue = false;
             }
             else
             {
-                rotFactorX += (rand.nextFloat() * 2F - 1F) * 45F;
-                rotFactorY += (rand.nextFloat() * 2F - 1F) * 45F;
+                rotFactorX += (random.nextFloat() * 2F - 1F) * 45F;
+                rotFactorY += (random.nextFloat() * 2F - 1F) * 45F;
             }
         }
 
-        setMotion(getMotion().add(0F, -0.02F, 0F));//gravity
-
-        //air resistance the motion
-        if(onGround)
-        {
-            setMotion(getMotion().mul(0.8D,0.8D,0.8D));
-            rotFactorX *= 0.8F;
-            rotFactorY *= 0.8F;
-        }
-        else
-        {
-            setMotion(getMotion().mul(0.98D,0.98D,0.98D));
-            rotFactorX *= 0.98F;
-            rotFactorY *= 0.98F;
-        }
+        //gravity, and air resistance (or friction)
+        float drag = onGround() ? 0.8F : 0.98F;
+        setDeltaMovement(getDeltaMovement().add(0D, -0.02D, 0D).scale(drag));
+        rotFactorX *= drag;
+        rotFactorY *= drag;
 
         rotX += rotFactorX;
         rotY += rotFactorY;
     }
 
-    private boolean canPutOnHat(Entity e)
+    private @Nullable LivingEntity findEntityToHat(ServerLevel level)
     {
-        return e instanceof LivingEntity
-                && HatHandler.canWearHat((LivingEntity)e) //can wear hat?
-                && !(e.getUniqueID().equals(lastInteractedEntity) && !leftEntity) //is it the origin entity
-                && !(e instanceof PlayerEntity && !Hats.configServer.hatLauncherReplacesPlayerHat); //can we hit players
-    }
-
-    private void applyFloatMotion() {
-        Vector3d vector3d = this.getMotion();
-        this.setMotion(vector3d.x * (double)0.99F, vector3d.y + (double)(vector3d.y < (double)0.06F ? 5.0E-4F : 0.0F), vector3d.z * (double)0.99F);
-    }
-
-    private void applyLavaMotion() {
-        Vector3d vector3d = this.getMotion();
-        this.setMotion(vector3d.x * (double)0.95F, vector3d.y + (double)(vector3d.y < (double)0.06F ? 5.0E-4F : 0.0F), vector3d.z * (double)0.95F);
-    }
-
-
-    @OnlyIn(Dist.CLIENT)
-    @Override
-    public boolean isInRangeToRenderDist(double distance) {
-        double d0 = this.getBoundingBox().getAverageEdgeLength();
-        if (Double.isNaN(d0)) {
-            d0 = 1.0D;
+        //Check to see if the origin entity is still colliding with us
+        List<Entity> list = level.getEntities(this, getBoundingBox(), e -> e instanceof LivingEntity && !e.isSpectator());
+        if(!leftEntity)
+        {
+            leftEntity = list.stream().noneMatch(entity -> entity.getUUID().equals(lastInteractedEntity));
         }
 
-        d0 = d0 * 64.0D * getRenderDistanceWeight() * 2D; //render twice as far?
-        return distance < d0 * d0;
+        //Check for other colliding entities that we can use
+        for(Entity entity : list)
+        {
+            if(canPutOnHat(entity))
+            {
+                return (LivingEntity)entity;
+            }
+        }
+
+        //No colliding entities, ray trace our motion
+        Vec3 posEye = getEyePosition();
+        AABB searchArea = getBoundingBox().expandTowards(getDeltaMovement()).inflate(1D);
+        EntityHitResult result = ProjectileUtil.getEntityHitResult(level, this, posEye, posEye.add(getDeltaMovement()), searchArea, this::canPutOnHat, 0.3F);
+        return result != null ? (LivingEntity)result.getEntity() : null;
     }
 
-    @Override
-    protected void registerData(){} //we don't use data watcher
-
-    @Override
-    protected void readAdditional(CompoundNBT tag)
+    //returns false if there's no hat left to throw around
+    private boolean putHatOn(ServerLevel level, LivingEntity target)
     {
-        hatPart = new HatsSavedData.HatPart();
-        hatPart.read(tag.getCompound("hatPart"));
-        lastInteractedEntity = tag.getUniqueId("lastInteractedEntity");
-        leftEntity = tag.getBoolean("leftEntity");
-        age = tag.getInt("age");
+        if(isOnFire())
+        {
+            target.igniteForSeconds(100F);
+        }
+
+        if(knockback > 0)
+        {
+            Vec3 push = getDeltaMovement().multiply(1D, 0D, 1D).normalize().scale(knockback * 0.6D);
+            if(push.lengthSqr() > 0D)
+            {
+                target.push(push.x, knockback * 0.2D, push.z);
+                knockback = 0;
+                syncMotion(level, target);
+            }
+        }
+
+        if(lastInteractedEntity != null && level.getEntity(lastInteractedEntity) instanceof ServerPlayer shooter)
+        {
+            Advancements.CHANGE_MOB_HAT.trigger(shooter);
+
+            if(target instanceof Pig && target.hasCustomName() && "iChun".equals(target.getCustomName().getString()))
+            {
+                Advancements.PIG_CHUN_HAT.trigger(shooter);
+            }
+        }
+
+        HatsSavedData.HatPart newHat = getHatPart().createCopy();
+        HatsSavedData.HatPart oldHat = HatHandler.getHatPart(target).createCopy();
+
+        HatHandler.setHatPart(target, newHat);
+        if(!(newHat.name.isEmpty() && oldHat.name.isEmpty()))
+        {
+            Payloads.sendRehatify(target);
+        }
+
+        if(target instanceof ServerPlayer player)
+        {
+            if(HatHandler.useInventory(player))
+            {
+                //Add the new hat to our inventory
+                HatHandler.addHat(player, newHat);
+
+                //Remove old hat from inventory
+                if(Hats.configServer.hatLauncherDoesNotRemoveHatFromInventory)
+                {
+                    oldHat = new HatsSavedData.HatPart(); //prevents from taking over the ori hat
+                }
+                else
+                {
+                    HatHandler.removeOneFromInventory(player, oldHat); //remove one hat from the inventory and update inventory
+                }
+            }
+
+            if(isRogue)
+            {
+                Advancements.ROGUE_HAT.trigger(player);
+            }
+        }
+
+        if(oldHat.name.isEmpty() || oldHat.count <= 0)
+        {
+            return false;
+        }
+
+        //We've got the entity's old hat now
+        setLastInteracted(target);
+        isRogue = true;
+        setHatPart(oldHat);
+        setDeltaMovement(popMotion(this));
+        syncMotion(level, this);
+        return true;
+    }
+
+    private static void syncMotion(ServerLevel level, Entity entity)
+    {
+        level.getChunkSource().sendToTrackingPlayersAndSelf(entity, new ClientboundSetEntityMotionPacket(entity));
+    }
+
+    private boolean canPutOnHat(Entity e)
+    {
+        return e instanceof LivingEntity living
+                && living.isAlive() && !living.isSpectator()
+                && HatHandler.canWearHat(living) //can wear hat?
+                && !(e.getUUID().equals(lastInteractedEntity) && !leftEntity) //is it the origin entity
+                && !(e instanceof Player && !Hats.configServer.hatLauncherReplacesPlayerHat); //can we hit players
+    }
+
+    private void applyFloatMotion(float drag)
+    {
+        Vec3 motion = getDeltaMovement();
+        setDeltaMovement(motion.x * drag, motion.y + (motion.y < 0.06F ? 5.0E-4F : 0.0F), motion.z * drag);
     }
 
     @Override
-    protected void writeAdditional(CompoundNBT tag)
+    public boolean shouldRenderAtSqrDistance(double distance)
     {
-        tag.put("hatPart", hatPart.write(new CompoundNBT()));
-        tag.putUniqueId("lastInteractedEntity", lastInteractedEntity);
-        tag.putBoolean("leftEntity", leftEntity);
-        tag.putInt("age", age);
+        double size = getBoundingBox().getSize();
+        if(Double.isNaN(size))
+        {
+            size = 1.0D;
+        }
+
+        size *= 64.0D * getViewScale() * 2D; //render twice as far?
+        return distance < size * size;
     }
 
     @Override
-    public IPacket<?> createSpawnPacket()
+    protected void defineSynchedData(SynchedEntityData.Builder builder){} //the hat is an attachment
+
+    @Override
+    public boolean hurtServer(ServerLevel level, DamageSource source, float damage)
     {
-        return NetworkHooks.getEntitySpawningPacket(this);
+        return false;
     }
 
+    @Override
+    protected void readAdditionalSaveData(ValueInput input)
+    {
+        lastInteractedEntity = input.read("lastInteractedEntity", UUIDUtil.CODEC).orElse(null);
+        leftEntity = input.getBooleanOr("leftEntity", false);
+        age = input.getIntOr("age", 0);
+    }
+
+    @Override
+    protected void addAdditionalSaveData(ValueOutput output)
+    {
+        output.storeNullable("lastInteractedEntity", UUIDUtil.CODEC, lastInteractedEntity);
+        output.putBoolean("leftEntity", leftEntity);
+        output.putInt("age", age);
+    }
 }

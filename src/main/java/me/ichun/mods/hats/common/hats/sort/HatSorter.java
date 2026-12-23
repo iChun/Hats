@@ -2,14 +2,13 @@ package me.ichun.mods.hats.common.hats.sort;
 
 import me.ichun.mods.hats.common.world.HatsSavedData;
 
-import javax.annotation.Nonnull;
 import java.util.List;
 
 public abstract class HatSorter
 {
     public boolean isInverse;
 
-    @Nonnull
+    
     public abstract String type();
 
     public boolean isFilter() { return false; }

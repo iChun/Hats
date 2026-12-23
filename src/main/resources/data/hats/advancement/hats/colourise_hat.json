@@ -1,0 +1,34 @@
+{
+  "parent": "hats:hats/wear_hat",
+  "display": {
+    "icon": {
+      "id": "hats:hat_launcher",
+      "components": {
+        "minecraft:item_model": "hats:advancement/colourise"
+      }
+    },
+    "title": {
+      "translate": "hats.advancement.colouriseHat.title"
+    },
+    "description": {
+      "translate": "hats.advancement.colouriseHat.description"
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "rewards": {
+    "experience": 50
+  },
+  "criteria": {
+    "code_trigger": {
+      "trigger": "hats:colourise_hat"
+    }
+  },
+  "requirements": [
+    [
+      "code_trigger"
+    ]
+  ]
+}
